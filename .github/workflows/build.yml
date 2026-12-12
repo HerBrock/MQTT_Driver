@@ -1,0 +1,29 @@
+# GitHub Actions: compila todo en Windows y Linux en cada push y pull request.
+name: Build
+
+on:
+  pull_request:
+  push:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v5
+
+      - name: Install .NET 10
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build the test server
+        run: dotnet build tools/MqttTestServer/MqttTestServer.csproj --configuration Release
+
+      - name: Smoke test (broker + simulator run for 8 seconds)
+        run: dotnet run --project tools/MqttTestServer/MqttTestServer.csproj --configuration Release --no-build -- --run-seconds 8
