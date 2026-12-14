@@ -34,19 +34,21 @@ flowchart LR
 | Cache | Per variable: value, source time (from the payload if present), arrival time and quality. |
 | Explorer | A temporary subscription under a topic prefix that builds the topic tree with a sample payload per topic, within configurable limits. It does not touch the cache. |
 
-## Public API (planned for 0.1)
+## Public API
 
 | Member | Purpose |
 | --- | --- |
 | `MqttDriverFactory.Create(config, loggerFactory)` | Entry point. |
 | `State`, `StateChanged` | Connection state: `Disconnected`, `Connecting`, `Connected`, `Reconnecting`. |
 | `ConnectAsync`, `DisconnectAsync` | Open and close the connection. |
-| `AddStation`, `RemoveStation` | Register a station: subscribe to its topics and start filling the cache. |
-| `ReadStationAsync` | Latest values of a station from the cache, never from the network. An unregistered station is registered on the spot. |
-| `ValueChanged` | Raised for each new value of a registered variable. |
-| `BrowseAsync` | Listens under a prefix for a while and returns the topic tree. |
+| `AddStationAsync`, `RemoveStationAsync`, `Stations` | Register a station: subscribe to its topics and start filling the cache. Registering the same id again replaces it; removing it unsubscribes from the topics no other station uses. |
+| `ReadStationAsync` | Latest values of a station from the cache, never from the network. An unregistered station is registered on the spot. Throws `DriverNotConnectedException` when disconnected; while reconnecting it answers with the last known values. |
+| `ValueChanged` | Raised for each new value of a registered variable, on the receive thread. A handler that throws is logged and does not stop the driver. |
+| `BrowseAsync` | Listens under a prefix for a while and returns the topic tree (0.1.2). |
 
-Every value carries name, topic, converted value, data type, source time, arrival time, quality (`Good`, `Uncertain`, `Bad`) and, when `Bad`, the reason. A failing variable never fails the rest of the station.
+Every value carries name, topic, converted value, data type, source time, arrival time, quality (`Good`, `Uncertain`, `Bad`), a status name from `VariableStatus` and, when `Bad`, a readable error. A failing variable never fails the rest of the station.
+
+The receive thread reads the route table (topic → variables) without locks; adding or removing a station builds a new table and swaps it. Each variable's last value is an immutable record replaced as a whole, so a read never sees half an update. Topics are subscribed in packets of 100, which keeps tens of thousands of subscriptions quick.
 
 ## Quality
 
@@ -54,7 +56,9 @@ Every value carries name, topic, converted value, data type, source time, arriva
 | --- | --- |
 | `Good` | A value arrived and was converted, and it is younger than `staleAfterMs`. |
 | `Uncertain` | The last value is older than `staleAfterMs` (60 s by default; set per driver, station or variable). |
-| `Bad` | No value yet, the payload could not be converted, or the path was not found. |
+| `Bad` | `BadNoData` (nothing arrived yet), `BadInvalidJson`, `BadPathNotFound`, `BadNullValue`, `BadTypeMismatch`, or `BadSubscriptionRejected` (the broker refused the topic). |
+
+The stale check uses the arrival time, not the time inside the payload, so a device with a wrong clock does not make its values look old or new.
 
 ## Configuration
 

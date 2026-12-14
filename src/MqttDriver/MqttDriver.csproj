@@ -5,7 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <!-- Each pull request to develop raises the third digit; each release to main raises the second. -->
-    <Version>0.1.0</Version>
+    <Version>0.1.1</Version>
     <Description>C# client library that reads live data from MQTT brokers for other applications.</Description>
     <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>
   </PropertyGroup>
