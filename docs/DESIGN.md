@@ -99,7 +99,7 @@ The target broker is very large (about 150 stations with about 200 tags each, so
 
 ## Versions and branches
 
-Work happens on `develop` through pull requests; `main` holds released versions. Each pull request to `develop` raises the third digit of `<Version>` in `src/MqttDriver/MqttDriver.csproj` (0.1.0, 0.1.1, …). Each release to `main` raises the second digit (0.1 → 0.2) and gets a GitHub Release. From 1.0 on, the version follows semantic versioning: a release with only fixes raises the third digit, new features the second, and a change that breaks applications the first. Each release to `main` is also published to nuget.org as `MqttDriver`.
+Work happens on `develop` through pull requests; `main` holds released versions. Each pull request to `develop` raises the third digit of `<Version>` in `src/MqttDriver/MqttDriver.csproj` (0.1.0, 0.1.1, …). Each release to `main` raises the second digit (0.1 → 0.2) and gets a GitHub Release. The same rules go on after 1.0 (1.0 → 1.1), and each release to `main` is also published to nuget.org as `MqttDriver`.
 
 ## Tests
 
