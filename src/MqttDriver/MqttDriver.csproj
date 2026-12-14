@@ -12,7 +12,7 @@
 
   <!-- NuGet package. Published to nuget.org from 1.0; until then CI builds it on every run as an artifact. -->
   <PropertyGroup>
-    <PackageId>HerBrock.MqttDriver</PackageId>
+    <PackageId>MqttDriver</PackageId>
     <Authors>HerBrock</Authors>
     <Copyright>Copyright (c) HerBrock</Copyright>
     <PackageTags>mqtt;mqtt5;sparkplug;sparkplug-b;iiot;industrial;scada;driver;mqttnet</PackageTags>

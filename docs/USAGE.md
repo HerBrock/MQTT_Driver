@@ -34,18 +34,18 @@ Both can be used at the same time. One driver instance talks to one broker; to r
 
 ## 2. Adding the driver to an application
 
-From version 1.0 the driver is on nuget.org as **`HerBrock.MqttDriver`**:
+From version 1.0 the driver is on nuget.org as **`MqttDriver`**:
 
 ```bash
-dotnet add <YourApp>.csproj package HerBrock.MqttDriver
+dotnet add <YourApp>.csproj package MqttDriver
 ```
 
-The namespace is `MqttDriver`. The package brings the XML comments (IntelliSense) and a symbols package with Source Link, so a debugger can step into the driver's code at the exact version used.
+The package id and the namespace are both `MqttDriver`. The package brings the XML comments (IntelliSense) and a symbols package with Source Link, so a debugger can step into the driver's code at the exact version used.
 
 Before 1.0, or to use a version that is not published, either:
 
 - add a project reference: `dotnet add <YourApp>.csproj reference <path>/MQTT_Driver/src/MqttDriver/MqttDriver.csproj`, or
-- download the `nuget-package` artifact of a GitHub Actions run (every run on `develop` and `main` builds one), put the `.nupkg` in a local folder and add it as a source: `dotnet nuget add source <folder> --name local`, then `dotnet add package HerBrock.MqttDriver --version <version>`.
+- download the `nuget-package` artifact of a GitHub Actions run (every run on `develop` and `main` builds one), put the `.nupkg` in a local folder and add it as a source: `dotnet nuget add source <folder> --name local`, then `dotnet add package MqttDriver --version <version>`.
 
 The driver targets .NET 10 and runs on Windows and Linux.
 
