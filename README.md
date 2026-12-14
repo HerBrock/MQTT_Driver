@@ -1,6 +1,6 @@
 # MQTT Driver
 
-**Version:** 0.5.4  
+**Version:** 0.5.5  
 **Description:** C# client library that reads live data from MQTT brokers for other applications.
 
 MQTT Driver connects to an MQTT broker, listens to the topics of the stations an application asks for, and returns each value with its timestamp and quality. It only listens: it never publishes, except an optional Sparkplug B Rebirth request that the application must turn on. It follows the shape of [OPCUA_Driver](https://github.com/HerBrock/OPCUA_Driver), so an application can use both drivers in the same way.
