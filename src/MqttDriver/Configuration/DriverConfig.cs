@@ -176,8 +176,11 @@ public sealed class AuthenticationOptions
     /// <summary>Type AzureSas: how to build the Shared Access Signature token.</summary>
     public AzureSasOptions? Sas { get; set; }
 
+    /// <summary>Type Enhanced: the MQTT 5 enhanced authentication method and its data.</summary>
+    public EnhancedAuthenticationOptions? Enhanced { get; set; }
+
     /// <summary>
-    /// Types Jwt and AzureSas: reconnect with a new token this many seconds before the current one expires
+    /// Types Jwt, AzureSas and Enhanced: renew the token this many seconds before the current one expires
     /// (JWT: its <c>exp</c> claim; SAS: its validity), so the broker never closes the connection for an expired token.
     /// 0 turns it off.
     /// </summary>
@@ -203,6 +206,30 @@ public sealed class AzureSasOptions
     public int ValiditySeconds { get; set; } = 3600;
 }
 
+/// <summary>
+/// MQTT 5 enhanced authentication: the CONNECT packet carries an authentication method and its data
+/// (for example Azure Event Grid: method <c>OAUTH2-JWT</c>, data a JWT). Only methods that need a single step are
+/// supported; if the broker answers with a challenge, the connection fails with a clear error.
+/// </summary>
+public sealed class EnhancedAuthenticationOptions
+{
+    /// <summary>The authentication method the broker expects, for example <c>OAUTH2-JWT</c>. Case-sensitive.</summary>
+    public string Method { get; set; } = "";
+
+    /// <summary>
+    /// The authentication data (sent as UTF-8), from a secret source. Read again at every connection and renewal.
+    /// If it is a JWT with an <c>exp</c> claim, it is renewed before it expires.
+    /// </summary>
+    public SecretReference? Data { get; set; }
+
+    /// <summary>
+    /// How to present a renewed token: true sends it over the open connection (an MQTT 5 AUTH packet with reason
+    /// Re-authenticate, as Azure Event Grid expects), false reconnects. If the broker does not support
+    /// re-authentication it closes the connection, and the driver reconnects with the new token anyway.
+    /// </summary>
+    public bool Reauthenticate { get; set; } = true;
+}
+
 public enum AuthenticationType
 {
     /// <summary>No credentials.</summary>
@@ -215,7 +242,10 @@ public enum AuthenticationType
     Jwt,
 
     /// <summary>An Azure Shared Access Signature token, signed by the driver with a shared key (Azure IoT Hub).</summary>
-    AzureSas
+    AzureSas,
+
+    /// <summary>MQTT 5 enhanced authentication: a method and its data in the CONNECT packet (Azure Event Grid: OAUTH2-JWT).</summary>
+    Enhanced
 }
 
 public enum TokenLocation

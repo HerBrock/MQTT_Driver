@@ -184,7 +184,12 @@ public static class ConfigLoader
         else ValidateTls(c.Tls, errors);
 
         if (c.Authentication is null) errors.Add("authentication is required.");
-        else ValidateAuthentication(c.Authentication, errors);
+        else
+        {
+            ValidateAuthentication(c.Authentication, errors);
+            if (c.Authentication.Type == AuthenticationType.Enhanced && c.Broker?.ProtocolVersion == MqttProtocolVersion.V311)
+                errors.Add("authentication type Enhanced needs MQTT 5: set broker.protocolVersion to V500.");
+        }
 
         if (c.Timeouts is null) errors.Add("timeouts is required.");
         else
@@ -369,10 +374,31 @@ public static class ConfigLoader
                     errors.Add("authentication.sas.validitySeconds must be between 60 (1 minute) and 31536000 (1 year).");
                 break;
 
+            case AuthenticationType.Enhanced:
+                if (a.Password is not null || a.Token is not null || a.Sas is not null)
+                    errors.Add("authentication.password, token and sas are not used with type Enhanced: put the data in authentication.enhanced.data.");
+                if (a.RenewBeforeExpirySeconds < 0)
+                    errors.Add("authentication.renewBeforeExpirySeconds must be 0 or greater.");
+                if (a.Enhanced is null)
+                {
+                    errors.Add("authentication.enhanced is required when type is Enhanced.");
+                    break;
+                }
+                if (string.IsNullOrWhiteSpace(a.Enhanced.Method))
+                    errors.Add("authentication.enhanced.method is required (for Azure Event Grid: OAUTH2-JWT).");
+                else if (a.Enhanced.Method.Trim() != a.Enhanced.Method || Encoding.UTF8.GetByteCount(a.Enhanced.Method) > MaxTopicBytes)
+                    errors.Add("authentication.enhanced.method must have no spaces around it and at most 65535 bytes.");
+                if (a.Enhanced.Data is not null)
+                    ValidateSecret(a.Enhanced.Data, "authentication.enhanced.data", errors);
+                break;
+
             default:
                 errors.Add("authentication.type is not valid.");
                 break;
         }
+
+        if (a.Enhanced is not null && a.Type != AuthenticationType.Enhanced)
+            errors.Add("authentication.enhanced is only for type Enhanced.");
     }
 
     private static void ValidateSecret(SecretReference s, string where, List<string> errors)
