@@ -64,6 +64,25 @@ public static class ConfigLoader
         return template;
     }
 
+    /// <summary>
+    /// Writes a template as JSON in the same format <see cref="ParseTemplate"/> reads, for example to save
+    /// a template the explorer proposed. Indented, camelCase, enums as text.
+    /// </summary>
+    public static string ToJson(TemplateDefinition template) => JsonSerializer.Serialize(template, WriteOptions);
+
+    /// <summary>Writes a station as JSON in the same format <see cref="ParseStation"/> reads.</summary>
+    public static string ToJson(StationDefinition station) => JsonSerializer.Serialize(station, WriteOptions);
+
+    private static readonly JsonSerializerOptions WriteOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true,
+        // Keeps accented letters readable (Presión), still escaping characters that are unsafe in HTML.
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.Create(System.Text.Unicode.UnicodeRanges.All),
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        Converters = { new JsonStringEnumConverter(allowIntegerValues: false) }
+    };
+
     /// <summary>Checks a configuration built in code. Throws <see cref="DriverConfigException"/> if it is not valid.</summary>
     public static void Validate(DriverConfig config)
     {
@@ -264,6 +283,9 @@ public static class ConfigLoader
         RequirePositive(e.MaxDepth, "explorer.maxDepth", errors);
         if (e.MaxSamplePayloadBytes < 0)
             errors.Add("explorer.maxSamplePayloadBytes must be 0 or greater.");
+        if (e.MinTemplateStations < 2)
+            errors.Add("explorer.minTemplateStations must be 2 or greater: a template is for several stations.");
+        RequirePositive(e.MaxSuggestedTemplates, "explorer.maxSuggestedTemplates", errors);
     }
 
     private static List<string> ValidateStation(StationDefinition s)

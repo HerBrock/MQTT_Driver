@@ -219,4 +219,16 @@ public sealed class ExplorerOptions
 
     /// <summary>Bytes of each sample payload kept to show to people. Longer payloads are cut.</summary>
     public int MaxSamplePayloadBytes { get; set; } = 512;
+
+    /// <summary>
+    /// Look in the browsed tree for groups of stations with the same variables and propose a template for each
+    /// (<see cref="BrowseResult.SuggestedTemplates"/>). It works on the tree already received: no extra traffic.
+    /// </summary>
+    public bool SuggestTemplates { get; set; } = true;
+
+    /// <summary>A group needs at least this many stations with common variables to be proposed as a template.</summary>
+    public int MinTemplateStations { get; set; } = 2;
+
+    /// <summary>Most templates proposed by one browse, best first.</summary>
+    public int MaxSuggestedTemplates { get; set; } = 20;
 }

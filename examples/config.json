@@ -35,6 +35,9 @@
     "maxTopics": 5000,
     "maxMessages": 100000,
     "maxDepth": 16,
-    "maxSamplePayloadBytes": 512
+    "maxSamplePayloadBytes": 512,
+    "suggestTemplates": true,
+    "minTemplateStations": 2,
+    "maxSuggestedTemplates": 20
   }
 }

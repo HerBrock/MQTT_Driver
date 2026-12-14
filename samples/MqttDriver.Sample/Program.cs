@@ -6,7 +6,8 @@
 //   dotnet run --project samples/MqttDriver.Sample -- read examples/config.json examples/stations/EST01.json examples/stations/EST02.json
 //   dotnet run --project samples/MqttDriver.Sample -- read examples/config.json examples/templates/TextStation.json
 //
-// Browse mode: prints the topic tree under a root topic (or under explorer.defaultRootTopic).
+// Browse mode: prints the topic tree under a root topic (or under explorer.defaultRootTopic),
+// and the templates the explorer proposes, as JSON ready to save in a file.
 //   dotnet run --project samples/MqttDriver.Sample -- browse <config.json> [rootTopic]
 //   dotnet run --project samples/MqttDriver.Sample -- browse examples/config.json
 //
@@ -146,6 +147,16 @@ static async Task BrowseAsync(IMqttDriver driver, string? root)
     Console.WriteLine($"Browsed '{result.RootTopic}' for {result.Duration.TotalSeconds:0.0} s: " +
                       $"{result.TopicCount} topics, {result.MessagesReceived} messages, stopped by {result.StopReason}");
     Print(result.Root, 0);
+
+    // Templates the explorer proposes: ready to save as a file and use in read mode, or to register with AddTemplateAsync.
+    foreach (var suggestion in result.SuggestedTemplates)
+    {
+        Console.WriteLine();
+        Console.WriteLine($"Proposed template '{suggestion.Template.TemplateId}': {suggestion.StationValues.Count} stations, " +
+                          $"{suggestion.Template.Variables.Count} variables, {suggestion.TopicsCovered} topics" +
+                          (suggestion.IncompleteStations.Count > 0 ? $"; incomplete: {string.Join(", ", suggestion.IncompleteStations)}" : ""));
+        Console.WriteLine(ConfigLoader.ToJson(suggestion.Template));
+    }
 
     // Levels are shown as [+]; topics with data as "-", with their kind, a sample and, for JSON, the paths inside.
     static void Print(TopicNode node, int indent)
