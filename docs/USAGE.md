@@ -76,6 +76,7 @@ foreach (var v in result.Values)
 | `LoadDriverConfig(path)` / `ParseDriverConfig(json)` | Reads a configuration from a file or a string. |
 | `LoadStation(path)` / `ParseStation(json)` | Reads a station from a file or a string. |
 | `LoadTemplate(path)` / `ParseTemplate(json)` | Reads a station template from a file or a string (see [section 7](#7-station-templates)). |
+| `ToJson(template)` / `ToJson(station)` | Writes a template or station as JSON in the same format, for example to save a template the explorer proposed. |
 | `Validate(DriverConfig)` / `Validate(StationDefinition)` / `Validate(TemplateDefinition)` | Checks objects built in code. |
 | `IsValidTopic(topic, out error)` | True if a topic can be used in a station (no wildcards, not empty). |
 
@@ -99,7 +100,7 @@ All of them throw `DriverConfigException`, whose `Errors` lists **every** proble
 | `Templates` | Ids of the registered templates. |
 | `StationDiscovered` | Raised when discovery creates a station, before that station's first `ValueChanged`. |
 | `ValueChanged` | Raised for every new value of a registered variable. |
-| `BrowseAsync(rootTopic)` | Explores the topics under a root (see [section 9](#9-exploring-the-broker)). |
+| `BrowseAsync(rootTopic)` | Explores the topics under a root and proposes templates (see [section 9](#9-exploring-the-broker)). |
 
 `ValueChanged` and `StationDiscovered` run on the driver's receive thread: keep the handler short (for example, put the value in a queue). If a handler throws, the error is logged and the driver goes on.
 
@@ -142,7 +143,8 @@ One file per broker. Comments (`//`) and trailing commas are allowed. An unknown
   "timeouts": { "connectTimeoutMs": 10000, "keepAliveSeconds": 15 },
   "reconnect": { "enabled": true, "initialDelayMs": 2000, "maxDelayMs": 60000 },
   "subscription": { "qos": 1, "staleAfterMs": 60000 },
-  "explorer": { "defaultRootTopic": "plant/", "allowFullBrokerScan": false, "listenMs": 5000, "maxTopics": 5000, "maxMessages": 100000, "maxDepth": 16, "maxSamplePayloadBytes": 512 }
+  "explorer": { "defaultRootTopic": "plant/", "allowFullBrokerScan": false, "listenMs": 5000, "maxTopics": 5000, "maxMessages": 100000, "maxDepth": 16, "maxSamplePayloadBytes": 512,
+                "suggestTemplates": true, "minTemplateStations": 2, "maxSuggestedTemplates": 20 }
 }
 ```
 
@@ -207,6 +209,9 @@ These limits protect the broker and the application when exploring. **Every brow
 | `maxMessages` | `100000` | Stop after this many messages in total, whatever the topics. Protects against very busy topics. |
 | `maxDepth` | `16` | Levels below the root kept in the tree. Deeper topics are not added; their parent shows `HasDeeperTopics`. Browse again from that parent to see them. |
 | `maxSamplePayloadBytes` | `512` | Bytes of each payload kept as a sample. Longer samples are cut (`SampleTruncated`). JSON paths are still listed from the whole payload (up to 64 KB). |
+| `suggestTemplates` | `true` | Propose station templates from the browsed tree (see [Proposed templates](#proposed-templates)). It only reads what the browse received: no extra traffic. |
+| `minTemplateStations` | `2` | Stations with common variables a group needs to be proposed. 2 or more. Raise it to ignore small coincidences. |
+| `maxSuggestedTemplates` | `20` | Most templates proposed by one browse, best first. |
 
 ## 6. Station JSON
 
@@ -352,6 +357,36 @@ Each `TopicNode` gives: `Name` (this level), `Topic` (full topic, ready for a st
 
 Root rules: `"plant/"` and `"plant"` are the same; no wildcards; `null` uses `explorer.defaultRootTopic`; `""` is the whole broker and needs `explorer.allowFullBrokerScan`.
 
+### Proposed templates
+
+After a browse, `SuggestedTemplates` lists templates the explorer proposes (see [section 7](#7-station-templates)). For every level of the tree, it groups the topics by what comes before that level; the values at that level are candidate stations, and what comes after is a candidate variable. A group of at least `minTemplateStations` stations that share variables becomes a proposal:
+
+```
+plant/st01/temp   plant/st01/data {"p":1.2,"ts":"..."}
+plant/st02/temp   plant/st02/data {"p":1.1,"ts":"..."}
+        ↓
+template "plant": plant/{station}/temp (Double), plant/{station}/data $.p (Double, time from $.ts); stations st01, st02
+```
+
+Each `TemplateSuggestion` gives:
+
+| Field | Meaning |
+| --- | --- |
+| `Template` | A valid template, ready for `AddTemplateAsync`. Its `stations` list holds the stations found; discovery is off, so turn it on (with filters) if new stations must be found later. |
+| `StationValues` | The values of `{station}` found. |
+| `TopicsCovered` | How many browsed topics the template reads. |
+| `IncompleteStations` | Stations that lack some of the variables. A variable is included when at least half of the stations have it; the others return it as `BadNoData`. |
+
+How the variables are built:
+
+- One variable per topic for plain payloads, named after the rest of the topic (`temp`, `motor.rpm`). Type: `Int64` for whole numbers, `Double` for decimals, `Boolean` for `true`/`false`, `String` for text.
+- One variable per value for JSON payloads, named `<topic>.<path>` (`data.pressure`), with its type guessed from the last message. A field named `ts`, `timestamp`, `time`, `datetime` or `date` holding a date or a number is used as `timestampPath` instead of becoming a variable.
+- Binary payloads (for example Sparkplug B) are not proposed yet.
+
+**A proposal is a starting point, not a decision.** It is guessed from one browse: check the names, the types (a decimal value that happened to be `20` in the browse is proposed as `Int64`) and the variables of stations that did not publish during the browse. To keep it, write it as JSON with `ConfigLoader.ToJson(template)`, edit it, and load it later with `ConfigLoader.LoadTemplate`. The sample program prints every proposal as JSON.
+
+A group is not proposed when a better proposal already reads almost all its topics, or when its "stations" are really different variables of one station (for example `plant/st01/temperature` and `plant/st01/running`: different kinds of value at the last level).
+
 While a browse runs, a topic that is both browsed and registered in a station may be delivered twice by some brokers. The value is the same, but `ValueChanged` can fire twice for it.
 
 ## 10. Security
@@ -444,7 +479,7 @@ dotnet run --project samples/MqttDriver.Sample -- read examples/config.json exam
 # Read the stations of a template (the listed one plus those discovery finds)
 dotnet run --project samples/MqttDriver.Sample -- read examples/config.json examples/templates/TextStation.json --reads 2
 
-# Print the topic tree under plant/
+# Print the topic tree under plant/, and the proposed templates as JSON
 dotnet run --project samples/MqttDriver.Sample -- browse examples/config.json
 
 # Encrypt a password with DPAPI (Windows)
@@ -463,5 +498,6 @@ dotnet run --project samples/MqttDriver.Sample -- protect
 | TLS fails with a certificate error | The broker certificate is not trusted (set `caCertificatePath`) or its name does not match `broker.host`. |
 | A Dpapi password cannot be decrypted | It was created on another PC or by another Windows user. Create it again where the driver runs, or use `LocalMachine`. |
 | A browse stops with `MaxTopicsReached` | The root is too wide for the limit. Browse a narrower root. |
+| A browse proposes no template | The stations have different topics, fewer than `minTemplateStations` share variables, or the stations did not publish during the browse (raise `listenMs`). |
 | Discovery creates no station | Discovery is off, the topic pattern does not match the real topics, `include`/`exclude` leave the names out, or the stations have not published yet (topics not retained). Browse the root to compare. |
 | "reached discovery.maxStations" in the log | The broker has more stations than `maxStations`. Raise it, or narrow `include`. |

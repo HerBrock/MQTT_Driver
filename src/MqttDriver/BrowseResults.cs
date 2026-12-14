@@ -1,3 +1,5 @@
+using MqttDriver.Configuration;
+
 namespace MqttDriver;
 
 /// <summary>Why a browse stopped. It always stops at the first limit reached.</summary>
@@ -42,7 +44,25 @@ public sealed record BrowseResult(
     BrowseStopReason StopReason,
     int MessagesReceived,
     int TopicCount,
-    TopicNode Root);
+    TopicNode Root)
+{
+    /// <summary>
+    /// Templates proposed from the tree: groups of stations under the same topic level with the same variables.
+    /// Empty if none was found or explorer.suggestTemplates is off. Best first (most stations × variables).
+    /// </summary>
+    public IReadOnlyList<TemplateSuggestion> SuggestedTemplates { get; init; } = [];
+}
+
+/// <summary>A template the explorer proposes. Review it, adjust names and types, then register it with AddTemplateAsync.</summary>
+/// <param name="Template">The proposed template, valid as is. Its <c>stations</c> list holds the stations found; discovery is off.</param>
+/// <param name="StationValues">The values of <c>{station}</c> found, for example <c>st01</c>, <c>st02</c>.</param>
+/// <param name="TopicsCovered">How many browsed topics the template would read.</param>
+/// <param name="IncompleteStations">Stations that lack some of the template's variables (those come back BadNoData).</param>
+public sealed record TemplateSuggestion(
+    TemplateDefinition Template,
+    IReadOnlyList<string> StationValues,
+    int TopicsCovered,
+    IReadOnlyList<string> IncompleteStations);
 
 /// <summary>One level of the topic tree.</summary>
 /// <param name="Name">This level's name, for example <c>temperature</c>.</param>
@@ -69,4 +89,11 @@ public sealed record TopicNode(
     bool SampleTruncated,
     IReadOnlyList<string> JsonPaths,
     bool HasDeeperTopics,
-    IReadOnlyList<TopicNode> Children);
+    IReadOnlyList<TopicNode> Children)
+{
+    /// <summary>
+    /// For JSON payloads, the data type each path in <see cref="JsonPaths"/> looks like
+    /// (Double, Boolean, String or DateTime), guessed from the last message.
+    /// </summary>
+    public IReadOnlyDictionary<string, VariableDataType> JsonPathTypes { get; init; } = new Dictionary<string, VariableDataType>();
+}

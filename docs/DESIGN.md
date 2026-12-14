@@ -33,7 +33,7 @@ flowchart LR
 | Decoder | Takes the value out of the payload (whole text, or a JSON path) and converts it to the requested type. If it cannot, the variable is `Bad` with the reason. |
 | Cache | Per variable: value, source time (from the payload if present), arrival time and quality. |
 | Templates | A template holds the variables shared by many stations, with `{station}` in each topic. It expands into normal stations from an explicit list, and with discovery on it subscribes once per variable topic with `+` in place of `{station}`, creating a station for each new name that passes the include/exclude filters and the `maxStations` limit. |
-| Explorer | A temporary subscription under a topic prefix that builds the topic tree with a sample payload per topic, within configurable limits. It uses the same connection (one client per driver) and does not touch the cache. |
+| Explorer | A temporary subscription under a topic prefix that builds the topic tree with a sample payload per topic, within configurable limits, and proposes templates by grouping topics that differ only in one level. It uses the same connection (one client per driver) and does not touch the cache. |
 
 ## Public API
 

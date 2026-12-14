@@ -238,10 +238,16 @@ internal sealed class MqttClientDriver : IMqttDriver
                 ct.ThrowIfCancellationRequested();
                 var reason = finished == explorer.LimitReached ? await explorer.LimitReached : BrowseStopReason.TimeElapsed;
 
+                var tree = explorer.BuildTree();
                 var browse = new BrowseResult(root, started, DateTime.UtcNow - started, reason,
-                    explorer.MessagesReceived, explorer.TopicCount, explorer.BuildTree());
-                _logger.LogInformation("Browse finished ({Reason}): {Topics} topics, {Messages} messages",
-                    reason, browse.TopicCount, browse.MessagesReceived);
+                    explorer.MessagesReceived, explorer.TopicCount, tree)
+                {
+                    SuggestedTemplates = options.SuggestTemplates
+                        ? TemplateSuggester.Suggest(tree, options.MinTemplateStations, options.MaxSuggestedTemplates)
+                        : []
+                };
+                _logger.LogInformation("Browse finished ({Reason}): {Topics} topics, {Messages} messages, {Templates} templates proposed",
+                    reason, browse.TopicCount, browse.MessagesReceived, browse.SuggestedTemplates.Count);
                 return browse;
             }
             finally
