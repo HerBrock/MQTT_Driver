@@ -272,6 +272,134 @@ public class SparkplugDriverTests : IAsyncLifetime
               "variables": [ { "name": "A", "metric": "m" } ], "stations": ["a"], "discovery": { "enabled": true } }
             """)).Errors);
         Assert.Contains("exactly one of edgeNodeId and deviceId", errors);
-        Assert.Contains("discovery is not available yet for Sparkplug", errors);
     }
+
+    // ---------- Discovery ----------
+
+    private static TemplateDefinition DeviceTemplate(params string[] stations) => new()
+    {
+        TemplateId = "Pump",
+        StationIdFormat = "PUMP-{station}",
+        Sparkplug = new SparkplugSource { GroupId = "plant", EdgeNodeId = "line1", DeviceId = "{station}" },
+        Variables = [new VariableDefinition { Name = "Temperature", Metric = "Sensors/Temperature", DataType = VariableDataType.Double }],
+        Stations = [.. stations],
+        Discovery = new DiscoveryOptions { Enabled = true, Exclude = ["test*"] }
+    };
+
+    private async Task<StationReadResult> WaitForStation(string id, Func<StationReadResult, bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (true)
+        {
+            try
+            {
+                var result = await _driver.ReadStationAsync(id);
+                if (condition(result) || DateTime.UtcNow > deadline)
+                    return result;
+            }
+            catch (KeyNotFoundException) when (DateTime.UtcNow < deadline)
+            {
+            }
+            await Task.Delay(20);
+        }
+    }
+
+    [Fact]
+    public async Task Discovery_finds_devices_of_an_edge_node()
+    {
+        var found = new ConcurrentQueue<StationDiscoveredEventArgs>();
+        _driver.StationDiscovered += (_, e) => found.Enqueue(e);
+        var template = DeviceTemplate("st01");
+        ConfigLoader.Validate(template);
+        await _driver.AddTemplateAsync(template);
+        await _driver.ConnectAsync();
+        lock (_broker.Subscriptions)
+        {
+            Assert.Contains("spBv1.0/plant/+/line1/+", _broker.Subscriptions);
+            Assert.Contains("spBv1.0/plant/+/line1", _broker.Subscriptions);
+            Assert.DoesNotContain("spBv1.0/plant/+/line1/st01", _broker.Subscriptions); // covered by the wildcard: no duplicates
+        }
+
+        await Publish(Node, "NBIRTH", NBirth(1));
+        await _broker.PublishAsync("spBv1.0/plant/DBIRTH/line1/st07", Payload(1, Metric("Sensors/Temperature", 3, SparkplugDataType.Float, 17.5f)));
+        await _broker.PublishAsync("spBv1.0/plant/DBIRTH/line1/test01", Payload(2, Metric("Sensors/Temperature", 4, SparkplugDataType.Float, 1f)));
+        await _broker.PublishAsync("spBv1.0/plant/DDATA/line1/st07", Payload(3, Metric(null, 3, SparkplugDataType.Float, 18.5f)));
+
+        var result = await WaitForStation("PUMP-st07", r => Equals(r.Values[0].Value, 18.5));
+        Assert.Equal(18.5, result.Values[0].Value);
+        Assert.Equal("st07", Assert.Single(found).StationValue);
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => _driver.ReadStationAsync("PUMP-test01"));
+    }
+
+    [Fact]
+    public async Task Discovery_by_edge_node()
+    {
+        var template = new TemplateDefinition
+        {
+            TemplateId = "Line",
+            Sparkplug = new SparkplugSource { GroupId = "plant", EdgeNodeId = "{station}" },
+            Variables = [new VariableDefinition { Name = "Uptime", Metric = "Uptime", DataType = VariableDataType.Int64 }],
+            Discovery = new DiscoveryOptions { Enabled = true, MaxStations = 1 }
+        };
+        ConfigLoader.Validate(template);
+        await _driver.AddTemplateAsync(template);
+        await _driver.ConnectAsync();
+        await _broker.PublishAsync("spBv1.0/plant/NBIRTH/line9", Payload(0, Metric("bdSeq", null, SparkplugDataType.Int64, 1UL), Metric("Uptime", 1, SparkplugDataType.Int64, 42L)));
+        await _broker.PublishAsync("spBv1.0/plant/NBIRTH/line8", Payload(0, Metric("bdSeq", null, SparkplugDataType.Int64, 1UL), Metric("Uptime", 1, SparkplugDataType.Int64, 43L)));
+        Assert.Equal(42L, (await WaitForStation("line9", r => r.Values[0].Quality == Quality.Good)).Values[0].Value);
+        await Task.Delay(200);
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => _driver.ReadStationAsync("line8")); // maxStations
+    }
+
+    // ---------- Explorer ----------
+
+    [Fact]
+    public async Task Browsing_lists_sparkplug_devices_and_proposes_a_template()
+    {
+        var config = _broker.Config(c =>
+        {
+            c.Explorer.ListenMs = 1_500;
+            c.Explorer.MinTemplateStations = 2;
+        });
+        await using var driver = MqttDriverFactory.Create(config);
+        await driver.ConnectAsync();
+        var browse = driver.BrowseAsync("spBv1.0");
+        await Task.Delay(300);
+        await Publish(Node, "NBIRTH", NBirth(1));
+        foreach (var (device, seq) in new[] { ("st01", 1UL), ("st02", 2UL), ("st03", 3UL) })
+            await _broker.PublishAsync($"spBv1.0/plant/DBIRTH/line1/{device}", DBirth(seq));
+        await _broker.PublishAsync("spBv1.0/plant/DDATA/line1/st03", Payload(4, Metric(null, 10, SparkplugDataType.Double, 25.0), Metric(null, 99, SparkplugDataType.Int32, 1)));
+        await _broker.PublishAsync("spBv1.0/plant/DDEATH/line1/st02", Payload(5));
+        var result = await browse;
+
+        var st03 = result.SparkplugDevices.Single(d => d.DeviceId == "st03");
+        Assert.True(st03.Online);
+        Assert.True(st03.BirthSeen);
+        Assert.Equal(1, st03.UnnamedAliases);
+        Assert.Equal(["Counter", "Motor/Running", "Sensors/Temperature"], st03.Metrics.Select(m => m.Name));
+        var temperature = st03.Metrics.Single(m => m.Name == "Sensors/Temperature");
+        Assert.Equal("Double", temperature.SparkplugType);
+        Assert.Equal(VariableDataType.Double, temperature.SuggestedDataType);
+        Assert.Equal("25", temperature.SampleValue);
+        Assert.Equal(VariableDataType.Int64, st03.Metrics.Single(m => m.Name == "Counter").SuggestedDataType);
+        Assert.False(result.SparkplugDevices.Single(d => d.DeviceId == "st02").Online);
+        Assert.DoesNotContain(result.SparkplugDevices.Single(d => d.DeviceId is null).Metrics, m => m.Name == "bdSeq");
+
+        var node = FindNode(result.Root, "spBv1.0/plant/DBIRTH/line1/st01");
+        Assert.Equal(PayloadKind.Sparkplug, node.Kind);
+        Assert.Null(node.SamplePayload);
+
+        var suggestion = Assert.Single(result.SuggestedTemplates);
+        Assert.Equal("{station}", suggestion.Template.Sparkplug!.DeviceId);
+        Assert.Equal(["st01", "st02", "st03"], suggestion.StationValues);
+        Assert.Equal(3, suggestion.Template.Variables.Count);
+        ConfigLoader.Validate(suggestion.Template);
+
+        var station = st03.ToStation("ST03");
+        ConfigLoader.Validate(station);
+        Assert.Equal("Sensors/Temperature", station.Variables[2].Metric);
+    }
+
+    private static TopicNode FindNode(TopicNode node, string topic) =>
+        node.Topic == topic ? node : node.Children.Select(c => FindNode(c, topic)).FirstOrDefault(n => n is not null)!;
 }

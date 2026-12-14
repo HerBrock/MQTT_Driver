@@ -37,18 +37,25 @@ internal sealed class SparkplugReceiver(StationRegistry registry, ILogger logger
     /// Handles one message if its topic is a Sparkplug B topic the stations read. Returns false for any other topic.
     /// <paramref name="changed"/> is called for every variable whose value or quality changed.
     /// </summary>
-    public bool TryHandle(string topic, ReadOnlySequence<byte> payload, DateTime now, Action<VariableBinding> changed)
+    /// <param name="discover">Called when a BIRTH or DATA arrives for an edge node or device no station reads yet,
+    /// so that template discovery can create its station.</param>
+    public bool TryHandle(string topic, ReadOnlySequence<byte> payload, DateTime now, Action<VariableBinding> changed,
+        Action<SparkplugTopic>? discover = null)
     {
         if (!SparkplugTopic.TryParse(topic, out var t))
             return false;
+
+        if (t.MessageType is not ("NBIRTH" or "NDATA" or "NDEATH" or "DBIRTH" or "DDATA" or "DDEATH"))
+            return true; // NCMD, DCMD: commands from others, not data
+
+        var scopeRoute = registry.SparkplugRoute(t.GroupId, t.EdgeNodeId, t.DeviceId);
+        if (scopeRoute is null && discover is not null && registry.DiscoveringSparkplug && !t.MessageType.EndsWith("DEATH", StringComparison.Ordinal))
+            discover(t);
 
         var nodeRoute = registry.SparkplugRoute(t.GroupId, t.EdgeNodeId, null);
         var deviceRoute = t.DeviceId is null ? null : registry.SparkplugRoute(t.GroupId, t.EdgeNodeId, t.DeviceId);
         if (nodeRoute is null && deviceRoute is null && !registry.SparkplugNodeBindings(t.GroupId, t.EdgeNodeId).Any())
             return true; // a Sparkplug node no station reads (for example while browsing)
-
-        if (t.MessageType is not ("NBIRTH" or "NDATA" or "NDEATH" or "DBIRTH" or "DDATA" or "DDEATH"))
-            return true; // NCMD, DCMD: commands from others, not data
 
         SparkplugPayload message;
         try

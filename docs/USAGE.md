@@ -382,7 +382,7 @@ A station is one edge node or one device. Add a `sparkplug` section, and name **
 
 The driver subscribes to `spBv1.0/{groupId}/+/{edgeNodeId}` (the node's messages) and `spBv1.0/{groupId}/+/{edgeNodeId}/{deviceId}` (the device's). The value's `Topic` is the second one. The metric's own timestamp (or the message's) is the value's `SourceTimestamp`.
 
-Templates work the same way: put `{station}` as the whole `edgeNodeId` or `deviceId` of the template's `sparkplug` section, and list the stations. Discovery of Sparkplug stations comes in a later version.
+Templates work the same way: put `{station}` as the whole `edgeNodeId` or `deviceId` of the template's `sparkplug` section. Stations come from the list, from discovery, or both.
 
 ```json
 {
@@ -392,6 +392,16 @@ Templates work the same way: put `{station}` as the whole `edgeNodeId` or `devic
   "stations": [ "st01", "st02" ]
 }
 ```
+
+With `discovery.enabled`, a new device (or edge node) becomes a station the first time one of its BIRTH or DATA messages arrives. `include`, `exclude` and `maxStations` work as for other templates. The subscriptions are one wildcard for the whole template:
+
+| `{station}` in | Subscriptions |
+| --- | --- |
+| `deviceId` | `spBv1.0/{groupId}/+/{edgeNodeId}/+` and `spBv1.0/{groupId}/+/{edgeNodeId}` |
+| `edgeNodeId`, with a `deviceId` | `spBv1.0/{groupId}/+/+/{deviceId}` and `spBv1.0/{groupId}/+/+` |
+| `edgeNodeId`, no `deviceId` | `spBv1.0/{groupId}/+/+` |
+
+The edge nodes' own messages are always included, because an `NDEATH` takes their devices offline. A station the template already covers gets no subscription of its own, so the broker never sends a message twice.
 
 ### Data types
 
@@ -440,13 +450,38 @@ var result = await driver.BrowseAsync("plant/est02");
 Console.WriteLine($"{result.TopicCount} topics, stopped by {result.StopReason}");
 ```
 
-Each `TopicNode` gives: `Name` (this level), `Topic` (full topic, ready for a station), `HasMessages`, `MessageCount`, `Retained`, `LastReceivedUtc`, `Kind` (`Number`, `Boolean`, `Text`, `JsonObject`, `JsonArray`, `Binary`, `Empty`), `SamplePayload`, `JsonPaths` and `Children`.
+Each `TopicNode` gives: `Name` (this level), `Topic` (full topic, ready for a station), `HasMessages`, `MessageCount`, `Retained`, `LastReceivedUtc`, `Kind` (`Number`, `Boolean`, `Text`, `JsonObject`, `JsonArray`, `Binary`, `Sparkplug`, `Empty`), `SamplePayload`, `JsonPaths` and `Children`.
+
+### Sparkplug B
+
+Browse `spBv1.0` (or `spBv1.0/{groupId}`) to see Sparkplug B edge nodes and devices. Their payloads are binary, so the topic tree shows them with `Kind` `Sparkplug` and no sample. The decoded content is in `result.SparkplugDevices`, one entry per edge node or device:
+
+| Field | Description |
+| --- | --- |
+| `GroupId`, `EdgeNodeId`, `DeviceId` | Where it is. `DeviceId` is null for the edge node's own metrics. |
+| `Online` | `true` after a BIRTH, `false` after a DEATH (an `NDEATH` also for its devices), null if only DATA was heard. |
+| `BirthSeen` | `true` if a BIRTH arrived while browsing: the metric list is complete. |
+| `Metrics` | Each metric's `Name`, `Alias`, `SparkplugType`, `SuggestedDataType` and `SampleValue` (as text; JSON for arrays, data sets and templates). |
+| `UnnamedAliases` | Metrics heard only by alias. Their names are in the BIRTH, which the broker does not keep: browse while the node or device restarts to see them. |
+
+`ToStation("ST01")` turns an entry into a station that reads all its metrics, ready to adjust.
+
+```csharp
+var result = await driver.BrowseAsync("spBv1.0/plant");
+foreach (var device in result.SparkplugDevices)
+    Console.WriteLine($"{device.EdgeNodeId}/{device.DeviceId}: {device.Metrics.Count} metrics, online {device.Online}");
+var station = result.SparkplugDevices.First(d => d.DeviceId == "st01").ToStation("ST01");
+```
+
+Because BIRTH messages are sent only when a node or device starts, a short browse of a running plant may see only DATA by alias. Browse longer, or during a restart, to get the names.
 
 `StopReason` says which limit ended the browse: `TimeElapsed`, `MaxTopicsReached` or `MaxMessagesReached`. If it is not `TimeElapsed`, the tree is incomplete: browse a narrower root, or raise the limit.
 
 Root rules: `"plant/"` and `"plant"` are the same; no wildcards; `null` uses `explorer.defaultRootTopic`; `""` is the whole broker and needs `explorer.allowFullBrokerScan`.
 
 ### Proposed templates
+
+Sparkplug B devices are proposed too: the devices of one edge node (`{station}` in `deviceId`), devices with the same id under several edge nodes (`{station}` in `edgeNodeId`), and the edge nodes of a group. Metrics that at least half of the stations have become the variables.
 
 After a browse, `SuggestedTemplates` lists templates the explorer proposes (see [section 7](#7-station-templates)). For every level of the tree, it groups the topics by what comes before that level; the values at that level are candidate stations, and what comes after is a candidate variable. A group of at least `minTemplateStations` stations that share variables becomes a proposal:
 

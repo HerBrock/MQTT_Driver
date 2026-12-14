@@ -588,8 +588,6 @@ public static class ConfigLoader
                 errors.Add($"sparkplug.groupId cannot contain {placeholder}: put it in edgeNodeId or deviceId.");
             if (inNode == inDevice)
                 errors.Add($"sparkplug: exactly one of edgeNodeId and deviceId must be {placeholder} (the whole value).");
-            if (t.Discovery?.Enabled == true)
-                errors.Add("discovery is not available yet for Sparkplug templates (coming in 0.5.2): list the stations.");
         }
 
         var stations = t.Stations ?? [];

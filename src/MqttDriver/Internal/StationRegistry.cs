@@ -86,12 +86,40 @@ internal sealed class RegisteredTemplate
     public RegisteredTemplate(TemplateDefinition definition)
     {
         Definition = definition;
+        if (definition.Sparkplug is { } sp)
+        {
+            StationInDevice = sp.DeviceId == TemplateDefinition.Placeholder;
+            var device = StationInDevice ? "+" : sp.DeviceId;
+            var node = StationInDevice ? sp.EdgeNodeId : "+";
+            Filters = !definition.Discovery.Enabled ? []
+                : device is null ? [SparkplugTopic.FilterFor(new SparkplugSource { GroupId = sp.GroupId, EdgeNodeId = node })]
+                // The edge nodes' own messages too: their DEATH takes the devices offline.
+                : [SparkplugTopic.FilterFor(new SparkplugSource { GroupId = sp.GroupId, EdgeNodeId = node, DeviceId = device }),
+                   SparkplugTopic.FilterFor(new SparkplugSource { GroupId = sp.GroupId, EdgeNodeId = node })];
+            return;
+        }
         Filters = definition.Discovery.Enabled
             ? definition.Variables
                 .Select(v => v.Topic.Replace(TemplateDefinition.Placeholder, "+", StringComparison.Ordinal))
                 .Distinct(StringComparer.Ordinal)
                 .ToArray()
             : [];
+    }
+
+    /// <summary>Sparkplug templates: true if {station} is the device id, false if it is the edge node id.</summary>
+    public bool StationInDevice { get; }
+
+    /// <summary>
+    /// Sparkplug templates: the value of {station} for a message's topic, or null if the template does not cover it.
+    /// </summary>
+    public string? SparkplugStationValue(SparkplugTopic t)
+    {
+        var sp = Definition.Sparkplug!;
+        if (t.GroupId != sp.GroupId)
+            return null;
+        if (StationInDevice)
+            return t.EdgeNodeId == sp.EdgeNodeId ? t.DeviceId : null;
+        return t.DeviceId == sp.DeviceId ? t.EdgeNodeId : null;
     }
 
     public TemplateDefinition Definition { get; }
@@ -165,8 +193,83 @@ internal sealed class StationRegistry(int defaultStaleAfterMs)
         get { lock (_lock) return _subscriptions.ToArray(); }
     }
 
-    /// <summary>True if some template is discovering stations.</summary>
+    /// <summary>True if some template is discovering stations from normal topics.</summary>
     public bool Discovering => Volatile.Read(ref _discovery).Count > 0;
+
+    // Sparkplug templates with discovery on. Read without locking by the receive thread.
+    private RegisteredTemplate[] _sparkplugDiscovery = [];
+
+    /// <summary>True if some Sparkplug template is discovering stations.</summary>
+    public bool DiscoveringSparkplug => Volatile.Read(ref _sparkplugDiscovery).Length > 0;
+
+    /// <summary>
+    /// Called for a Sparkplug message of an edge node or device no station reads: if a Sparkplug template with
+    /// discovery on covers it, creates the station. Needs no new subscription: the template's filters bring it.
+    /// </summary>
+    public DiscoveryOutcome TryDiscoverSparkplug(SparkplugTopic topic)
+    {
+        List<RegisteredStation>? created = null;
+        List<RegisteredTemplate>? limit = null;
+        foreach (var template in Volatile.Read(ref _sparkplugDiscovery))
+        {
+            var value = template.SparkplugStationValue(topic);
+            if (string.IsNullOrEmpty(value) || !template.Accepts(value))
+                continue;
+            lock (_lock)
+            {
+                var station = CreateDiscovered(template, value, ref limit);
+                if (station is null)
+                    continue;
+                AddSparkplugRoutes(station);
+                (created ??= []).Add(station);
+            }
+        }
+        return created is null && limit is null ? DiscoveryOutcome.None : new DiscoveryOutcome(created ?? [], limit ?? []);
+    }
+
+    /// <summary>
+    /// Creates and registers a station found by a template's discovery, or returns null if the template was
+    /// removed, the value is ignored or known, or the template's limit is reached. Called under the lock.
+    /// </summary>
+    private RegisteredStation? CreateDiscovered(RegisteredTemplate template, string value, ref List<RegisteredTemplate>? limit)
+    {
+        // The template may have been removed or replaced since the index was read.
+        if (!_templates.TryGetValue(template.Id, out var current) || current != template || template.Ignored.Contains(value))
+            return null;
+        if (_stations.ContainsKey(template.Definition.StationIdFor(value)))
+            return null; // already known (from the list, from the application or discovered by another template)
+
+        if (template.DiscoveredCount >= template.Definition.Discovery.MaxStations)
+        {
+            if (!template.LimitWarned)
+            {
+                template.LimitWarned = true;
+                (limit ??= []).Add(template);
+            }
+            return null;
+        }
+
+        var station = Create(template.Definition.Expand(value), template.Id, value, true);
+        _stations[station.Definition.StationId] = station;
+        template.DiscoveredCount++;
+        return station;
+    }
+
+    /// <summary>Adds the Sparkplug routes of one discovered station without rebuilding the rest. Called under the lock.</summary>
+    private void AddSparkplugRoutes(RegisteredStation station)
+    {
+        var sparkplug = new Dictionary<string, IReadOnlyDictionary<string, VariableBinding[]>>(Volatile.Read(ref _sparkplug), StringComparer.Ordinal);
+        foreach (var binding in station.Bindings)
+        {
+            var key = SparkplugTopic.Key(binding.Sparkplug!.GroupId, binding.Sparkplug.EdgeNodeId, binding.Sparkplug.DeviceId);
+            var metrics = sparkplug.TryGetValue(key, out var old)
+                ? new Dictionary<string, VariableBinding[]>(old, StringComparer.Ordinal)
+                : new Dictionary<string, VariableBinding[]>(StringComparer.Ordinal);
+            metrics[binding.Definition.Metric!] = metrics.TryGetValue(binding.Definition.Metric!, out var existing) ? [.. existing, binding] : [binding];
+            sparkplug[key] = metrics;
+        }
+        Volatile.Write(ref _sparkplug, sparkplug);
+    }
 
     public VariableBinding[] Route(string topic) =>
         Volatile.Read(ref _routes).TryGetValue(topic, out var bindings) ? bindings : [];
@@ -291,26 +394,9 @@ internal sealed class StationRegistry(int defaultStaleAfterMs)
 
                 lock (_lock)
                 {
-                    // The template may have been removed or replaced since the index was read.
-                    if (!_templates.TryGetValue(template.Id, out var current) || current != template || template.Ignored.Contains(original))
+                    var station = CreateDiscovered(template, original, ref limit);
+                    if (station is null)
                         continue;
-                    var id = template.Definition.StationIdFor(original);
-                    if (_stations.ContainsKey(id))
-                        continue; // already known (from the list, from the application or discovered by another template)
-
-                    if (template.DiscoveredCount >= template.Definition.Discovery.MaxStations)
-                    {
-                        if (!template.LimitWarned)
-                        {
-                            template.LimitWarned = true;
-                            (limit ??= []).Add(template);
-                        }
-                        continue;
-                    }
-
-                    var station = Create(template.Definition.Expand(original), template.Id, original, true);
-                    _stations[station.Definition.StationId] = station;
-                    template.DiscoveredCount++;
                     AddRoutes(station);
                     (created ??= []).Add(station);
                 }
@@ -378,7 +464,7 @@ internal sealed class StationRegistry(int defaultStaleAfterMs)
                 StringComparer.Ordinal);
 
         var discovery = new Dictionary<string, List<(RegisteredTemplate, int)>>(StringComparer.Ordinal);
-        foreach (var template in _templates.Values)
+        foreach (var template in _templates.Values.Where(t => t.Definition.Sparkplug is null))
         foreach (var filter in template.Filters)
         {
             var level = Array.IndexOf(filter.Split('/'), "+");
@@ -388,11 +474,19 @@ internal sealed class StationRegistry(int defaultStaleAfterMs)
         }
 
         var subscriptions = new HashSet<string>(discovery.Keys, StringComparer.Ordinal);
+        var sparkplugTemplates = _templates.Values.Where(t => t.Definition.Sparkplug is not null && t.Filters.Length > 0).ToArray();
+        var sparkplugFilters = sparkplugTemplates.SelectMany(t => t.Filters).ToHashSet(StringComparer.Ordinal);
+        subscriptions.UnionWith(sparkplugFilters);
         foreach (var binding in sparkplugBindings)
         {
             // The edge node's own messages are always needed: its BIRTH resets the sequence, its DEATH takes its devices offline.
-            subscriptions.Add(SparkplugTopic.FilterFor(new SparkplugSource { GroupId = binding.Sparkplug!.GroupId, EdgeNodeId = binding.Sparkplug.EdgeNodeId }));
-            subscriptions.Add(binding.Topic);
+            // A filter a discovering template already has is not subscribed again: the broker would send the message twice.
+            var nodeFilter = SparkplugTopic.FilterFor(new SparkplugSource { GroupId = binding.Sparkplug!.GroupId, EdgeNodeId = binding.Sparkplug.EdgeNodeId });
+            foreach (var filter in new[] { nodeFilter, binding.Topic })
+            {
+                if (!sparkplugFilters.Any(f => TopicPattern.FilterCovers(f, filter)))
+                    subscriptions.Add(filter);
+            }
         }
         foreach (var topic in routes.Keys)
         {
@@ -402,6 +496,7 @@ internal sealed class StationRegistry(int defaultStaleAfterMs)
 
         Volatile.Write(ref _routes, routes);
         Volatile.Write(ref _sparkplug, sparkplug);
+        Volatile.Write(ref _sparkplugDiscovery, sparkplugTemplates);
         Volatile.Write(ref _discovery, discovery.ToDictionary(p => p.Key, p => p.Value.ToArray(), StringComparer.Ordinal));
 
         var before = _subscriptions;
