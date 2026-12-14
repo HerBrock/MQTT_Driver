@@ -317,6 +317,26 @@ internal sealed class StationRegistry(int defaultStaleAfterMs)
         }
     }
 
+    /// <summary>
+    /// Adds or replaces several stations at once, with a single rebuild of the routes.
+    /// Returns the subscriptions that start and stop being needed.
+    /// </summary>
+    public (IReadOnlyList<string> Added, IReadOnlyList<string> Removed) AddRange(IEnumerable<StationDefinition> stations)
+    {
+        lock (_lock)
+        {
+            var changed = false;
+            foreach (var station in stations)
+            {
+                if (_stations.TryGetValue(station.StationId, out var existing) && existing.Signature == SignatureOf(station))
+                    continue;
+                _stations[station.StationId] = Create(station, null, null, false);
+                changed = true;
+            }
+            return changed ? Rebuild() : ([], []);
+        }
+    }
+
     /// <summary>Removes a station. Returns the subscriptions no longer needed.</summary>
     public IReadOnlyList<string> Remove(string stationId)
     {
@@ -477,14 +497,15 @@ internal sealed class StationRegistry(int defaultStaleAfterMs)
         var sparkplugTemplates = _templates.Values.Where(t => t.Definition.Sparkplug is not null && t.Filters.Length > 0).ToArray();
         var sparkplugFilters = sparkplugTemplates.SelectMany(t => t.Filters).ToHashSet(StringComparer.Ordinal);
         subscriptions.UnionWith(sparkplugFilters);
-        foreach (var binding in sparkplugBindings)
+        // One Sparkplug station needs the same two filters for all its variables: look at its first one only.
+        foreach (var binding in _stations.Values.Select(s => Array.Find(s.Bindings, b => b.Sparkplug is not null)).OfType<VariableBinding>())
         {
             // The edge node's own messages are always needed: its BIRTH resets the sequence, its DEATH takes its devices offline.
             // A filter a discovering template already has is not subscribed again: the broker would send the message twice.
             var nodeFilter = SparkplugTopic.FilterFor(new SparkplugSource { GroupId = binding.Sparkplug!.GroupId, EdgeNodeId = binding.Sparkplug.EdgeNodeId });
             foreach (var filter in new[] { nodeFilter, binding.Topic })
             {
-                if (!sparkplugFilters.Any(f => TopicPattern.FilterCovers(f, filter)))
+                if (!subscriptions.Contains(filter) && !sparkplugFilters.Any(f => TopicPattern.FilterCovers(f, filter)))
                     subscriptions.Add(filter);
             }
         }

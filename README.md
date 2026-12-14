@@ -1,6 +1,6 @@
 # MQTT Driver
 
-**Version:** 0.5.2  
+**Version:** 0.5.3  
 **Description:** C# client library that reads live data from MQTT brokers for other applications.
 
 MQTT Driver connects to an MQTT broker, listens to the topics of the stations an application asks for, and returns each value with its timestamp and quality. It only listens: it never publishes, except an optional Sparkplug B Rebirth request that the application must turn on. It follows the shape of [OPCUA_Driver](https://github.com/HerBrock/OPCUA_Driver), so an application can use both drivers in the same way.
@@ -75,6 +75,7 @@ MQTT_Driver/
 │   ├── Configuration/         # JSON loading, validation and secrets
 │   └── Internal/              # Internals (JSON path, connection, cache...)
 ├── tests/MqttDriver.Tests/    # xUnit tests with an in-process MQTT broker
+├── tests/MqttDriver.LoadTest/ # Load test: 30,000 variables, three kinds of plant
 ├── samples/MqttDriver.Sample/ # Console program that uses the driver
 ├── examples/                  # Example configuration and station JSON files
 └── docs/                      # Design and usage guide
@@ -100,6 +101,7 @@ MQTT_DRIVER_INTEGRATION_BROKER=localhost:1883 dotnet test --filter Category=Inte
 
 - [Usage guide](docs/USAGE.md): API, JSON formats, explorer limits, security, reconnection.
 - [Design](docs/DESIGN.md): architecture, decisions and roadmap.
+- [Load test](docs/LOAD_TEST.md): how the driver behaves with 150 stations × 200 variables, and how to run the test.
 
 ## License
 

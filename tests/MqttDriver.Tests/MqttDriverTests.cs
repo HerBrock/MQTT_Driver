@@ -90,6 +90,57 @@ public class MqttDriverTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task AddStationsAsync_registers_many_stations_before_connecting()
+    {
+        await using var driver = MqttDriverFactory.Create(_broker.Config());
+        await driver.AddStationsAsync([Station("EST01"), Station("EST02"), Station("EST03")]);
+        Assert.Equal(["EST01", "EST02", "EST03"], driver.Stations.Order());
+
+        await driver.ConnectAsync();
+        await _broker.PublishAsync("plant/EST03/temp", "7.5");
+        Assert.Equal(7.5, (await WaitForGood(driver, Station("EST03"), "Temperature")).Value);
+    }
+
+    [Fact]
+    public async Task AddStationsAsync_subscribes_when_already_connected()
+    {
+        await using var driver = MqttDriverFactory.Create(_broker.Config());
+        await driver.ConnectAsync();
+        await driver.AddStationsAsync([Station("EST01"), Station("EST02")]);
+
+        await _broker.PublishAsync("plant/EST01/temp", "1");
+        await _broker.PublishAsync("plant/EST02/temp", "2");
+        Assert.Equal(1.0, (await WaitForGood(driver, Station("EST01"), "Temperature")).Value);
+        Assert.Equal(2.0, (await WaitForGood(driver, Station("EST02"), "Temperature")).Value);
+    }
+
+    [Fact]
+    public async Task AddStationsAsync_registers_nothing_if_one_station_is_not_valid()
+    {
+        await using var driver = MqttDriverFactory.Create(_broker.Config());
+        var bad = new StationDefinition { StationId = "BAD", Variables = [new VariableDefinition { Name = "X", Topic = "" }] };
+
+        var ex = await Assert.ThrowsAsync<DriverConfigException>(() => driver.AddStationsAsync([Station("EST01"), bad]));
+        Assert.Contains("BAD", ex.Message);
+        Assert.Empty(driver.Stations);
+    }
+
+    [Fact]
+    public async Task AddStationsAsync_keeps_the_values_of_stations_that_did_not_change()
+    {
+        await using var driver = MqttDriverFactory.Create(_broker.Config());
+        await driver.AddStationsAsync([Station("EST01")]);
+        await driver.ConnectAsync();
+        await _broker.PublishAsync("plant/EST01/temp", "3");
+        await WaitForGood(driver, Station("EST01"), "Temperature");
+
+        await driver.AddStationsAsync([Station("EST01"), Station("EST02")]);
+
+        var temp = (await driver.ReadStationAsync("EST01")).Values.Single(v => v.Name == "Temperature");
+        Assert.Equal(3.0, temp.Value);
+    }
+
+    [Fact]
     public async Task Unregistered_station_is_registered_by_the_first_read()
     {
         await using var driver = MqttDriverFactory.Create(_broker.Config());

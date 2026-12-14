@@ -38,6 +38,15 @@ public interface IMqttDriver : IAsyncDisposable
     Task AddStationAsync(StationDefinition station, CancellationToken ct = default);
 
     /// <summary>
+    /// Registers several stations at once, with the same rules as <see cref="AddStationAsync"/>.
+    /// Much faster than one call per station when there are many (hundreds of stations, tens of thousands of variables),
+    /// and, when connected, it subscribes to all their topics together.
+    /// Every station is checked first: if one is not valid, none is registered.
+    /// </summary>
+    /// <exception cref="DriverConfigException">A station is not valid. The message names it.</exception>
+    Task AddStationsAsync(IEnumerable<StationDefinition> stations, CancellationToken ct = default);
+
+    /// <summary>
     /// Forgets a station and unsubscribes from the topics no other station uses. Unknown ids are ignored.
     /// A station found by discovery is not discovered again until its template is registered again.
     /// </summary>

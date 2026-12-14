@@ -91,6 +91,7 @@ All of them throw `DriverConfigException`, whose `Errors` lists **every** proble
 | `ConnectAsync()` | Connects and subscribes to the topics of every registered station. Throws if the first connection fails. |
 | `DisconnectAsync()` | Closes the connection. The cached values are kept. |
 | `AddStationAsync(station)` | Registers a station and subscribes to its topics. The same id again replaces the old definition. |
+| `AddStationsAsync(stations)` | Registers many stations at once (all checked first: if one is not valid, none is registered). Use it for a whole plant: 150 stations of 200 variables take about 50 ms, against about 1.5 s one by one. |
 | `RemoveStationAsync(stationId)` | Forgets a station and unsubscribes from the topics no other station uses. |
 | `Stations` | Ids of the registered stations, including those created by templates. |
 | `GetStation(stationId)` | Definition of a registered station (for example one a template created), or null. |
@@ -459,6 +460,18 @@ A topic that is **not retained** has no value until a device publishes again. Fo
 
 `ReadStationAsync` costs nothing on the network: call it as often as needed. To react to each change instead, use `ValueChanged`.
 
+### Performance
+
+Measured with the load test ([LOAD_TEST.md](LOAD_TEST.md)) at the expected size of the plant, 150 stations × 200 variables (30,000 variables), on a 4-core machine:
+
+- Register the whole plant with `AddStationsAsync`: about 50 ms. Connect and subscribe to 30,000 topics: about 0.2 s.
+- 3,000 messages per second (up to 60,000 values per second): no value lost, latency from the broker to `ValueChanged` of about 1 ms (99% under 3 ms).
+- Bursts: about 26,000–32,000 messages per second, or about 500,000 values per second when each message carries 20 values.
+- Reading all 150 stations from memory: about 1.5 ms in total.
+- Memory for the driver and its cache: about 20–25 MB.
+
+A slow `ValueChanged` handler slows the whole driver down, because it runs on the receive thread: hand the value to a queue and process it elsewhere.
+
 ## 10. Exploring the broker
 
 `BrowseAsync(rootTopic)` subscribes for a while to everything under the root, builds the tree of topics found and unsubscribes. It does not change the registered stations or their values. Only one browse runs at a time.
@@ -802,6 +815,7 @@ dotnet run --project samples/MqttDriver.Sample -- protect
 | Sparkplug variables stay `BadNoData` | `groupId`, `edgeNodeId`, `deviceId` or `metric` do not match what the node publishes (all case-sensitive), or the metric belongs to the node and not the device (or the other way round). Browse `spBv1.0/#` to see the topics. |
 | Sparkplug variables show `BadWaitingForBirth` | The driver connected after the node's BIRTH and the node sends values by alias. They are read after the next BIRTH, when the node or device restarts. |
 | "sequence jumped" warnings | Sparkplug messages were lost between the node and the driver: an overloaded broker or network, or QoS 0 messages dropped. |
+| Some values are missing after a burst of messages | The broker dropped messages from the driver's queue (Mosquitto: `max_queued_messages`, 1000 by default; many brokers have a similar limit per client). Raise the limit on the broker, and keep `ValueChanged` handlers short. |
 | The driver keeps disconnecting and reconnecting | Another client uses the same `clientId`. |
 | `BadTypeMismatch` on numbers | The payload uses a comma as decimal separator, or the value has decimals and the type is `Int32`/`Int64`. |
 | `MqttBrokerRefusedException: BadUserNameOrPassword` | Wrong user name, password or token. With a JWT: wrong audience or issuer for this broker, or the token's signature is not trusted by the broker. |
