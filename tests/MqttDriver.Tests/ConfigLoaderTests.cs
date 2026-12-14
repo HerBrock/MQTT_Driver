@@ -39,6 +39,16 @@ public class ConfigLoaderTests
 
         var websocket = ConfigLoader.LoadDriverConfig(ExamplesPath("config-websocket.json"));
         Assert.Equal(MqttTransport.WebSocket, websocket.Broker.Transport);
+
+        var jwt = ConfigLoader.LoadDriverConfig(ExamplesPath("config-jwt.json"));
+        Assert.Equal(AuthenticationType.Jwt, jwt.Authentication.Type);
+
+        var sas = ConfigLoader.LoadDriverConfig(ExamplesPath("config-azure-iot-hub.json"));
+        Assert.Equal(AuthenticationType.AzureSas, sas.Authentication.Type);
+
+        var eventGrid = ConfigLoader.LoadDriverConfig(ExamplesPath("config-azure-event-grid.json"));
+        Assert.Equal(AuthenticationType.Enhanced, eventGrid.Authentication.Type);
+        Assert.Equal("OAUTH2-JWT", eventGrid.Authentication.Enhanced!.Method);
     }
 
     [Fact]

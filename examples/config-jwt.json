@@ -1,0 +1,20 @@
+{
+  // Token (JWT) authentication over TLS. The token is read from the environment variable MQTT_DRIVER_TOKEN
+  // at every connection, and the driver reconnects with a new one 60 s before it expires.
+  // An application that gets tokens from its identity provider uses "source": "Application" instead (see docs/USAGE.md).
+  "schemaVersion": 1,
+  "broker": {
+    "host": "broker.example.com",
+    "port": 8883
+  },
+  "tls": {
+    "enabled": true
+  },
+  "authentication": {
+    "type": "Jwt",
+    "userName": "plant-driver",
+    "token": { "source": "Environment", "name": "MQTT_DRIVER_TOKEN" },
+    "tokenIn": "Password",
+    "renewBeforeExpirySeconds": 60
+  }
+}

@@ -184,7 +184,12 @@ public static class ConfigLoader
         else ValidateTls(c.Tls, errors);
 
         if (c.Authentication is null) errors.Add("authentication is required.");
-        else ValidateAuthentication(c.Authentication, errors);
+        else
+        {
+            ValidateAuthentication(c.Authentication, errors);
+            if (c.Authentication.Type == AuthenticationType.Enhanced && c.Broker?.ProtocolVersion == MqttProtocolVersion.V311)
+                errors.Add("authentication type Enhanced needs MQTT 5: set broker.protocolVersion to V500.");
+        }
 
         if (c.Timeouts is null) errors.Add("timeouts is required.");
         else
@@ -313,15 +318,87 @@ public static class ConfigLoader
 
     private static void ValidateAuthentication(AuthenticationOptions a, List<string> errors)
     {
-        if (a.Type != AuthenticationType.UserName)
-            return;
+        switch (a.Type)
+        {
+            case AuthenticationType.Anonymous:
+                break;
 
-        if (string.IsNullOrWhiteSpace(a.UserName))
-            errors.Add("authentication.userName is required when type is UserName.");
+            case AuthenticationType.UserName:
+                if (string.IsNullOrWhiteSpace(a.UserName))
+                    errors.Add("authentication.userName is required when type is UserName.");
+                // A password is optional in MQTT, but when given it must point to a secret, never be plain text.
+                if (a.Password is not null)
+                    ValidateSecret(a.Password, "authentication.password", errors);
+                if (a.Token is not null)
+                    errors.Add("authentication.token is only for type Jwt.");
+                if (a.Sas is not null)
+                    errors.Add("authentication.sas is only for type AzureSas.");
+                break;
 
-        // A password is optional in MQTT, but when given it must point to a secret, never be plain text.
-        if (a.Password is not null)
-            ValidateSecret(a.Password, "authentication.password", errors);
+            case AuthenticationType.Jwt:
+                if (a.Token is null)
+                    errors.Add("authentication.token is required when type is Jwt.");
+                else
+                    ValidateSecret(a.Token, "authentication.token", errors);
+                if (a.Password is not null)
+                    errors.Add("authentication.password is not used with type Jwt: the token takes its place.");
+                if (!Enum.IsDefined(a.TokenIn))
+                    errors.Add("authentication.tokenIn is not valid.");
+                else if (a.TokenIn == TokenLocation.UserName && !string.IsNullOrWhiteSpace(a.UserName))
+                    errors.Add("authentication.userName must be empty when tokenIn is UserName: the token is the user name.");
+                if (a.RenewBeforeExpirySeconds < 0)
+                    errors.Add("authentication.renewBeforeExpirySeconds must be 0 or greater.");
+                if (a.Sas is not null)
+                    errors.Add("authentication.sas is only for type AzureSas.");
+                break;
+
+            case AuthenticationType.AzureSas:
+                if (string.IsNullOrWhiteSpace(a.UserName))
+                    errors.Add("authentication.userName is required when type is AzureSas (for IoT Hub: {hub}.azure-devices.net/{deviceId}/?api-version=2021-04-12).");
+                if (a.Password is not null || a.Token is not null)
+                    errors.Add("authentication.password and authentication.token are not used with type AzureSas: the driver makes the token.");
+                if (a.RenewBeforeExpirySeconds < 0)
+                    errors.Add("authentication.renewBeforeExpirySeconds must be 0 or greater.");
+                if (a.Sas is null)
+                {
+                    errors.Add("authentication.sas is required when type is AzureSas.");
+                    break;
+                }
+                if (string.IsNullOrWhiteSpace(a.Sas.ResourceUri))
+                    errors.Add("authentication.sas.resourceUri is required (for IoT Hub: {hub}.azure-devices.net/devices/{deviceId}).");
+                if (a.Sas.Key is null)
+                    errors.Add("authentication.sas.key is required.");
+                else
+                    ValidateSecret(a.Sas.Key, "authentication.sas.key", errors);
+                if (a.Sas.ValiditySeconds is < 60 or > 31_536_000)
+                    errors.Add("authentication.sas.validitySeconds must be between 60 (1 minute) and 31536000 (1 year).");
+                break;
+
+            case AuthenticationType.Enhanced:
+                if (a.Password is not null || a.Token is not null || a.Sas is not null)
+                    errors.Add("authentication.password, token and sas are not used with type Enhanced: put the data in authentication.enhanced.data.");
+                if (a.RenewBeforeExpirySeconds < 0)
+                    errors.Add("authentication.renewBeforeExpirySeconds must be 0 or greater.");
+                if (a.Enhanced is null)
+                {
+                    errors.Add("authentication.enhanced is required when type is Enhanced.");
+                    break;
+                }
+                if (string.IsNullOrWhiteSpace(a.Enhanced.Method))
+                    errors.Add("authentication.enhanced.method is required (for Azure Event Grid: OAUTH2-JWT).");
+                else if (a.Enhanced.Method.Trim() != a.Enhanced.Method || Encoding.UTF8.GetByteCount(a.Enhanced.Method) > MaxTopicBytes)
+                    errors.Add("authentication.enhanced.method must have no spaces around it and at most 65535 bytes.");
+                if (a.Enhanced.Data is not null)
+                    ValidateSecret(a.Enhanced.Data, "authentication.enhanced.data", errors);
+                break;
+
+            default:
+                errors.Add("authentication.type is not valid.");
+                break;
+        }
+
+        if (a.Enhanced is not null && a.Type != AuthenticationType.Enhanced)
+            errors.Add("authentication.enhanced is only for type Enhanced.");
     }
 
     private static void ValidateSecret(SecretReference s, string where, List<string> errors)
@@ -336,6 +413,9 @@ public static class ConfigLoader
                 break;
             case SecretSource.Dpapi when !IsBase64(s.Value!):
                 errors.Add($"{where}.value is not valid Base64; create it with SecretProtector.Protect.");
+                break;
+            case SecretSource.Application when string.IsNullOrWhiteSpace(s.Name):
+                errors.Add($"{where}.name (the key the application understands) is required when source is Application.");
                 break;
         }
     }

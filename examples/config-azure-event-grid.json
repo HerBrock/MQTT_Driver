@@ -1,0 +1,24 @@
+{
+  // Azure Event Grid MQTT broker with a Microsoft Entra ID token (MQTT 5 enhanced authentication, OAUTH2-JWT).
+  // The application gets the token (audience https://eventgrid.azure.net/) and gives it to the driver through
+  // the secretProvider when asked for "event-grid-token". The driver sends a new one before it expires.
+  "schemaVersion": 1,
+  "broker": {
+    "host": "contoso.westeurope-1.ts.eventgrid.azure.net",
+    "port": 8883,
+    "protocolVersion": "V500"
+  },
+  "clientId": "plant-driver",
+  "tls": {
+    "enabled": true
+  },
+  "authentication": {
+    "type": "Enhanced",
+    "enhanced": {
+      "method": "OAUTH2-JWT",
+      "data": { "source": "Application", "name": "event-grid-token" },
+      "reauthenticate": true
+    },
+    "renewBeforeExpirySeconds": 300
+  }
+}

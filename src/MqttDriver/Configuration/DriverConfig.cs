@@ -166,11 +166,94 @@ public sealed class AuthenticationOptions
 
     /// <summary>Where to get the password. Never written as plain text in the JSON.</summary>
     public SecretReference? Password { get; set; }
+
+    /// <summary>Type Jwt: where to get the token. Read again at every connection, so a renewed token is picked up.</summary>
+    public SecretReference? Token { get; set; }
+
+    /// <summary>Type Jwt: which CONNECT field carries the token. Most brokers expect it as the password.</summary>
+    public TokenLocation TokenIn { get; set; } = TokenLocation.Password;
+
+    /// <summary>Type AzureSas: how to build the Shared Access Signature token.</summary>
+    public AzureSasOptions? Sas { get; set; }
+
+    /// <summary>Type Enhanced: the MQTT 5 enhanced authentication method and its data.</summary>
+    public EnhancedAuthenticationOptions? Enhanced { get; set; }
+
+    /// <summary>
+    /// Types Jwt, AzureSas and Enhanced: renew the token this many seconds before the current one expires
+    /// (JWT: its <c>exp</c> claim; SAS: its validity), so the broker never closes the connection for an expired token.
+    /// 0 turns it off.
+    /// </summary>
+    public int RenewBeforeExpirySeconds { get; set; } = 60;
+}
+
+/// <summary>
+/// An Azure Shared Access Signature (SAS) token, which the driver signs itself with a shared key, as Azure IoT Hub
+/// expects: <c>SharedAccessSignature sr=...&amp;sig=...&amp;se=...</c>, sent as the password.
+/// </summary>
+public sealed class AzureSasOptions
+{
+    /// <summary>The resource the token grants access to, for example <c>contoso.azure-devices.net/devices/plant-driver</c>.</summary>
+    public string ResourceUri { get; set; } = "";
+
+    /// <summary>The shared access key (Base64), from a secret source. Never written as plain text.</summary>
+    public SecretReference? Key { get; set; }
+
+    /// <summary>Optional. The name of the shared access policy the key belongs to (the token's <c>skn</c>). Empty for a device key.</summary>
+    public string? KeyName { get; set; }
+
+    /// <summary>How long each token is valid. A new one is made at every connection and before it expires.</summary>
+    public int ValiditySeconds { get; set; } = 3600;
+}
+
+/// <summary>
+/// MQTT 5 enhanced authentication: the CONNECT packet carries an authentication method and its data
+/// (for example Azure Event Grid: method <c>OAUTH2-JWT</c>, data a JWT). Only methods that need a single step are
+/// supported; if the broker answers with a challenge, the connection fails with a clear error.
+/// </summary>
+public sealed class EnhancedAuthenticationOptions
+{
+    /// <summary>The authentication method the broker expects, for example <c>OAUTH2-JWT</c>. Case-sensitive.</summary>
+    public string Method { get; set; } = "";
+
+    /// <summary>
+    /// The authentication data (sent as UTF-8), from a secret source. Read again at every connection and renewal.
+    /// If it is a JWT with an <c>exp</c> claim, it is renewed before it expires.
+    /// </summary>
+    public SecretReference? Data { get; set; }
+
+    /// <summary>
+    /// How to present a renewed token: true sends it over the open connection (an MQTT 5 AUTH packet with reason
+    /// Re-authenticate, as Azure Event Grid expects), false reconnects. If the broker does not support
+    /// re-authentication it closes the connection, and the driver reconnects with the new token anyway.
+    /// </summary>
+    public bool Reauthenticate { get; set; } = true;
 }
 
 public enum AuthenticationType
 {
+    /// <summary>No credentials.</summary>
     Anonymous,
+
+    /// <summary>User name and, optionally, a password.</summary>
+    UserName,
+
+    /// <summary>A JSON Web Token (JWT) obtained elsewhere, sent as the password (or user name), renewed before it expires.</summary>
+    Jwt,
+
+    /// <summary>An Azure Shared Access Signature token, signed by the driver with a shared key (Azure IoT Hub).</summary>
+    AzureSas,
+
+    /// <summary>MQTT 5 enhanced authentication: a method and its data in the CONNECT packet (Azure Event Grid: OAUTH2-JWT).</summary>
+    Enhanced
+}
+
+public enum TokenLocation
+{
+    /// <summary>The token goes in the password field; <c>userName</c> is sent as is (some brokers ignore it).</summary>
+    Password,
+
+    /// <summary>The token goes in the user name field, and no password is sent.</summary>
     UserName
 }
 
@@ -186,7 +269,10 @@ public sealed class SecretReference
 {
     public SecretSource Source { get; set; }
 
-    /// <summary>Environment variable name. Used with <see cref="SecretSource.Environment"/>.</summary>
+    /// <summary>
+    /// Environment variable name with <see cref="SecretSource.Environment"/>; the key the application
+    /// understands with <see cref="SecretSource.Application"/>.
+    /// </summary>
     public string? Name { get; set; }
 
     /// <summary>Encrypted value in Base64. Used with <see cref="SecretSource.Dpapi"/>.</summary>
@@ -198,8 +284,17 @@ public sealed class SecretReference
 
 public enum SecretSource
 {
+    /// <summary>An environment variable, named in <c>name</c>.</summary>
     Environment,
-    Dpapi
+
+    /// <summary>A value encrypted with Windows DPAPI, in <c>value</c>.</summary>
+    Dpapi,
+
+    /// <summary>
+    /// The application gives it when the driver needs it, through the <c>secretProvider</c> passed to
+    /// <c>MqttDriverFactory.Create</c>; <c>name</c> tells the application which secret. Asked again at every connection.
+    /// </summary>
+    Application
 }
 
 public enum DpapiScope
