@@ -11,20 +11,21 @@ How to add the driver to an application, configure it and use it. For the reason
 5. [Configuration JSON](#5-configuration-json)
 6. [Station JSON](#6-station-json)
 7. [Station templates](#7-station-templates)
-8. [Reading data](#8-reading-data)
-9. [Exploring the broker](#9-exploring-the-broker)
-10. [Security](#10-security)
-11. [Connection states and reconnection](#11-connection-states-and-reconnection)
-12. [Quality and status](#12-quality-and-status)
-13. [Logging](#13-logging)
-14. [The sample program](#14-the-sample-program)
-15. [Troubleshooting](#15-troubleshooting)
+8. [Sparkplug B](#8-sparkplug-b)
+9. [Reading data](#9-reading-data)
+10. [Exploring the broker](#10-exploring-the-broker)
+11. [Security](#11-security)
+12. [Connection states and reconnection](#12-connection-states-and-reconnection)
+13. [Quality and status](#13-quality-and-status)
+14. [Logging](#14-logging)
+15. [The sample program](#15-the-sample-program)
+16. [Troubleshooting](#16-troubleshooting)
 
 ## 1. How it works
 
 In MQTT nobody asks a device for a value. Devices publish messages on **topics** (for example `plant/est01/temperature`) to a **broker**, and the broker forwards each message to whoever **subscribed** to that topic.
 
-The driver is one of those subscribers, and it **only listens**: it never publishes anything. For every station the application registers, it subscribes to the station's topics and keeps the **last value** of each variable in memory. The application then:
+The driver is one of those subscribers, and it **only listens**: it never publishes anything (the one exception, off by default, is a Sparkplug B Rebirth request, see [section 8](#8-sparkplug-b)). For every station the application registers, it subscribes to the station's topics and keeps the **last value** of each variable in memory. The application then:
 
 - **reads** a station whenever it wants (`ReadStationAsync`): the answer comes from memory at once, never from the network; or
 - **is told** about each new value as it arrives (`ValueChanged` event).
@@ -86,7 +87,7 @@ All of them throw `DriverConfigException`, whose `Errors` lists **every** proble
 
 | Member | Description |
 | --- | --- |
-| `State`, `StateChanged` | Connection state and its changes (see [section 11](#11-connection-states-and-reconnection)). |
+| `State`, `StateChanged` | Connection state and its changes (see [section 12](#12-connection-states-and-reconnection)). |
 | `ConnectAsync()` | Connects and subscribes to the topics of every registered station. Throws if the first connection fails. |
 | `DisconnectAsync()` | Closes the connection. The cached values are kept. |
 | `AddStationAsync(station)` | Registers a station and subscribes to its topics. The same id again replaces the old definition. |
@@ -100,7 +101,7 @@ All of them throw `DriverConfigException`, whose `Errors` lists **every** proble
 | `Templates` | Ids of the registered templates. |
 | `StationDiscovered` | Raised when discovery creates a station, before that station's first `ValueChanged`. |
 | `ValueChanged` | Raised for every new value of a registered variable. |
-| `BrowseAsync(rootTopic)` | Explores the topics under a root and proposes templates (see [section 9](#9-exploring-the-broker)). |
+| `BrowseAsync(rootTopic)` | Explores the topics under a root and proposes templates (see [section 10](#10-exploring-the-broker)). |
 
 `ValueChanged` and `StationDiscovered` run on the driver's receive thread: keep the handler short (for example, put the value in a queue). If a handler throws, the error is logged and the driver goes on.
 
@@ -114,7 +115,7 @@ All of them throw `DriverConfigException`, whose `Errors` lists **every** proble
 | `SourceTimestamp` | Time taken from the payload, if the station says where it is (`timestampPath`). |
 | `ReceivedTimestamp` | Time the message arrived at the driver (UTC). |
 | `Quality` | `Good`, `Uncertain` or `Bad`. |
-| `Status` | The reason, from `VariableStatus` (see [section 12](#12-quality-and-status)). |
+| `Status` | The reason, from `VariableStatus` (see [section 13](#13-quality-and-status)). |
 | `Error` | Readable detail when Bad, for example the text that could not be converted. |
 
 `StationReadResult`: `StationId`, `ReadAtUtc`, `Values`.
@@ -165,7 +166,7 @@ The name the driver gives the broker. Brokers with access rules (ACL) often requ
 
 ### `tls`
 
-See [section 10](#10-security).
+See [section 11](#11-security).
 
 ### `authentication`
 
@@ -221,6 +222,13 @@ These limits protect the broker and the application when exploring. **Every brow
 | `minTemplateStations` | `2` | Stations with common variables a group needs to be proposed. 2 or more. Raise it to ignore small coincidences. |
 | `maxSuggestedTemplates` | `20` | Most templates proposed by one browse, best first. |
 
+### `sparkplug`
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `allowRebirthRequests` | `false` | Let the driver ask Sparkplug B edge nodes for a new BIRTH. The only case where the driver publishes. See [Starting after the BIRTH](#starting-after-the-birth). |
+| `rebirthMinIntervalMs` | `60000` | Least time between two Rebirth requests to the same edge node. |
+
 ## 6. Station JSON
 
 One file (or string) per station: the variables to read and where each one is.
@@ -245,6 +253,7 @@ One file (or string) per station: the variables to read and where each one is.
 | `staleAfterMs` | Optional. Overrides `subscription.staleAfterMs` for this station. |
 | `variables[].name` | Required, unique in the station (ignoring case). |
 | `variables[].topic` | Required. The exact topic, **without wildcards** (`+`, `#`). Several variables can share a topic. |
+| `sparkplug`, `variables[].metric` | For Sparkplug B stations, instead of topics: see [section 8](#8-sparkplug-b). |
 | `variables[].dataType` | `Boolean`, `Int32`, `Int64`, `Double`, `String` (default), `DateTime`, or `Json` (the JSON text as is). |
 | `variables[].jsonPath` | Optional. Where the value is inside a JSON payload. Without it, the whole payload is the value. |
 | `variables[].timestampPath` | Optional. Where the time of the value is inside a JSON payload. |
@@ -342,7 +351,107 @@ Things to know:
 
 With only an explicit list, the driver subscribes to the exact topics of every station, as if each station had been registered with `AddStationAsync`. Use it when the stations are known and few, or when the broker's access rules do not allow wildcard subscriptions.
 
-## 8. Reading data
+## 8. Sparkplug B
+
+[Sparkplug B](https://sparkplug.eclipse.org/) is a common way to publish industrial data over MQTT. Instead of one topic per value, an **edge node** (a gateway or PLC) and its **devices** publish binary messages (Protocol Buffers) with many **metrics** each, on topics `spBv1.0/{groupId}/{messageType}/{edgeNodeId}[/{deviceId}]`:
+
+| Message | Meaning | What the driver does |
+| --- | --- | --- |
+| `NBIRTH`, `DBIRTH` | The edge node or device comes online and lists all its metrics: name, alias (a short number), data type and value. | Learns the aliases and stores the values. |
+| `NDATA`, `DDATA` | Metrics that changed, usually by alias only. | Stores the values. |
+| `NDEATH`, `DDEATH` | The edge node or device went offline. An `NDEATH` is the node's will message, sent by the broker if the node disconnects. | Its variables become Bad: `BadNodeOffline` (also every device of the node) or `BadDeviceOffline`. |
+| `NCMD`, `DCMD`, `STATE` | Commands and host application state. | Ignored. |
+
+### A Sparkplug station
+
+A station is one edge node or one device. Add a `sparkplug` section, and name **metrics** instead of topics:
+
+```json
+{
+  "schemaVersion": 1,
+  "stationId": "ST01",
+  "sparkplug": { "groupId": "plant", "edgeNodeId": "line1", "deviceId": "st01" },
+  "variables": [
+    { "name": "Temperature", "metric": "Sensors/Temperature", "dataType": "Double" },
+    { "name": "Running",     "metric": "Motor/Running",       "dataType": "Boolean" },
+    { "name": "Recipe",      "metric": "Recipe",              "dataType": "Json" }
+  ]
+}
+```
+
+| Field | Description |
+| --- | --- |
+| `sparkplug.groupId` | Required. The Sparkplug group. |
+| `sparkplug.edgeNodeId` | Required. The edge node. |
+| `sparkplug.deviceId` | Optional. The device. Leave it out to read the edge node's own metrics. |
+| `variables[].metric` | Required in a Sparkplug station. The metric's name exactly as in the BIRTH (case-sensitive; `/` is part of the name, for example `Motor/Speed`). |
+| `variables[].topic`, `jsonPath`, `timestampPath` | Not used in a Sparkplug station. |
+
+The driver subscribes to `spBv1.0/{groupId}/+/{edgeNodeId}` (the node's messages) and `spBv1.0/{groupId}/+/{edgeNodeId}/{deviceId}` (the device's). The value's `Topic` is the second one. The metric's own timestamp (or the message's) is the value's `SourceTimestamp`.
+
+Templates work the same way: put `{station}` as the whole `edgeNodeId` or `deviceId` of the template's `sparkplug` section. Stations come from the list, from discovery, or both.
+
+```json
+{
+  "templateId": "PumpStation",
+  "sparkplug": { "groupId": "plant", "edgeNodeId": "line1", "deviceId": "{station}" },
+  "variables": [ { "name": "Temperature", "metric": "Sensors/Temperature", "dataType": "Double" } ],
+  "stations": [ "st01", "st02" ]
+}
+```
+
+With `discovery.enabled`, a new device (or edge node) becomes a station the first time one of its BIRTH or DATA messages arrives. `include`, `exclude` and `maxStations` work as for other templates. The subscriptions are one wildcard for the whole template:
+
+| `{station}` in | Subscriptions |
+| --- | --- |
+| `deviceId` | `spBv1.0/{groupId}/+/{edgeNodeId}/+` and `spBv1.0/{groupId}/+/{edgeNodeId}` |
+| `edgeNodeId`, with a `deviceId` | `spBv1.0/{groupId}/+/+/{deviceId}` and `spBv1.0/{groupId}/+/+` |
+| `edgeNodeId`, no `deviceId` | `spBv1.0/{groupId}/+/+` |
+
+The edge nodes' own messages are always included, because an `NDEATH` takes their devices offline. A station the template already covers gets no subscription of its own, so the broker never sends a message twice.
+
+### Data types
+
+Every Sparkplug data type is converted to the variable's `dataType` with the usual rules (a whole number fits `Int32` only if it is in range, `2.5` is never rounded into an integer, `1`/`0` are booleans). Use `Json` for the complex ones:
+
+| Sparkplug type | Natural `dataType` | As `Json` |
+| --- | --- | --- |
+| Int8 to Int64, UInt8 to UInt64 | `Int32` or `Int64` | the number |
+| Float, Double | `Double` | the number |
+| Boolean | `Boolean` | `true` / `false` |
+| String, Text, UUID | `String` (or any type, converted from the text) | the text |
+| DateTime | `DateTime` (UTC) | ISO 8601 text |
+| Bytes, File | `String` (Base64) | Base64 text |
+| Arrays (Int8Array to DateTimeArray) | `Json` | a JSON array |
+| DataSet | `Json` | an array of row objects: `[{"Id":1,"Name":"a"}]` |
+| Template (UDT) | `Json` | an object of its metrics: `{"Speed":12.5,"On":true}` |
+
+A metric marked null gives `BadNullValue`. Historical metrics (`is_historical`) are late copies of old values and do not change the current value.
+
+### Starting after the BIRTH
+
+BIRTH messages are not retained: the broker sends them only once, when the edge node or device comes online. If the driver connects later and the node sends its metrics **by alias only**, the driver cannot know which metric each alias is. Those variables show `BadWaitingForBirth` until the node or device sends a new BIRTH (when it restarts), and the driver logs a warning once. Metrics that carry their name are read right away.
+
+A Sparkplug host application asks the node for a new BIRTH by publishing a *Rebirth* command. By default the driver only listens and does not. The application can allow it in the configuration:
+
+```json
+"sparkplug": { "allowRebirthRequests": true, "rebirthMinIntervalMs": 60000 }
+```
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `allowRebirthRequests` | `false` | When metrics arrive by alias without their BIRTH, or messages were lost (a gap in the sequence), the driver publishes `NCMD` to `spBv1.0/{groupId}/NCMD/{edgeNodeId}` with the metric `Node Control/Rebirth = true` (QoS 0, not retained). The node answers with a new NBIRTH and DBIRTHs. |
+| `rebirthMinIntervalMs` | `60000` | The least time between two requests to the same edge node (at least 1000), so a node is never flooded. |
+
+It is the only message the driver can ever publish. The broker's access rules must let the driver's user publish on `spBv1.0/+/NCMD/+`; if they do not, the request is refused, a warning is logged, and nothing else changes. A rebirth makes the node resend all its metrics, which costs a little traffic: allow it on brokers where you are the host application, or with the plant owner's agreement.
+
+### Sequence numbers and sessions
+
+Every message of an edge node carries a sequence number from 0 to 255. A gap means messages were lost: the driver logs a warning and goes on. The `bdSeq` metric of the NBIRTH identifies the node's session: an `NDEATH` with another `bdSeq` is the will message of an earlier session, and is ignored, so a late will never marks a live node offline.
+
+Invalid payloads are logged as warnings and change nothing. The decoder checks every length, so a malformed message cannot make it read beyond the message.
+
+## 9. Reading data
 
 Register the stations **before** `ConnectAsync` when possible: retained topics then deliver their last value right after connecting. A station can also be registered later, or simply read: `ReadStationAsync` registers an unknown station on the spot and returns `BadNoData` for its variables until their first message arrives (milliseconds for retained topics).
 
@@ -350,7 +459,7 @@ A topic that is **not retained** has no value until a device publishes again. Fo
 
 `ReadStationAsync` costs nothing on the network: call it as often as needed. To react to each change instead, use `ValueChanged`.
 
-## 9. Exploring the broker
+## 10. Exploring the broker
 
 `BrowseAsync(rootTopic)` subscribes for a while to everything under the root, builds the tree of topics found and unsubscribes. It does not change the registered stations or their values. Only one browse runs at a time.
 
@@ -359,13 +468,38 @@ var result = await driver.BrowseAsync("plant/est02");
 Console.WriteLine($"{result.TopicCount} topics, stopped by {result.StopReason}");
 ```
 
-Each `TopicNode` gives: `Name` (this level), `Topic` (full topic, ready for a station), `HasMessages`, `MessageCount`, `Retained`, `LastReceivedUtc`, `Kind` (`Number`, `Boolean`, `Text`, `JsonObject`, `JsonArray`, `Binary`, `Empty`), `SamplePayload`, `JsonPaths` and `Children`.
+Each `TopicNode` gives: `Name` (this level), `Topic` (full topic, ready for a station), `HasMessages`, `MessageCount`, `Retained`, `LastReceivedUtc`, `Kind` (`Number`, `Boolean`, `Text`, `JsonObject`, `JsonArray`, `Binary`, `Sparkplug`, `Empty`), `SamplePayload`, `JsonPaths` and `Children`.
+
+### Sparkplug B
+
+Browse `spBv1.0` (or `spBv1.0/{groupId}`) to see Sparkplug B edge nodes and devices. Their payloads are binary, so the topic tree shows them with `Kind` `Sparkplug` and no sample. The decoded content is in `result.SparkplugDevices`, one entry per edge node or device:
+
+| Field | Description |
+| --- | --- |
+| `GroupId`, `EdgeNodeId`, `DeviceId` | Where it is. `DeviceId` is null for the edge node's own metrics. |
+| `Online` | `true` after a BIRTH, `false` after a DEATH (an `NDEATH` also for its devices), null if only DATA was heard. |
+| `BirthSeen` | `true` if a BIRTH arrived while browsing: the metric list is complete. |
+| `Metrics` | Each metric's `Name`, `Alias`, `SparkplugType`, `SuggestedDataType` and `SampleValue` (as text; JSON for arrays, data sets and templates). |
+| `UnnamedAliases` | Metrics heard only by alias. Their names are in the BIRTH, which the broker does not keep: browse while the node or device restarts to see them. |
+
+`ToStation("ST01")` turns an entry into a station that reads all its metrics, ready to adjust.
+
+```csharp
+var result = await driver.BrowseAsync("spBv1.0/plant");
+foreach (var device in result.SparkplugDevices)
+    Console.WriteLine($"{device.EdgeNodeId}/{device.DeviceId}: {device.Metrics.Count} metrics, online {device.Online}");
+var station = result.SparkplugDevices.First(d => d.DeviceId == "st01").ToStation("ST01");
+```
+
+Because BIRTH messages are sent only when a node or device starts, a short browse of a running plant may see only DATA by alias. Browse longer, or during a restart, to get the names.
 
 `StopReason` says which limit ended the browse: `TimeElapsed`, `MaxTopicsReached` or `MaxMessagesReached`. If it is not `TimeElapsed`, the tree is incomplete: browse a narrower root, or raise the limit.
 
 Root rules: `"plant/"` and `"plant"` are the same; no wildcards; `null` uses `explorer.defaultRootTopic`; `""` is the whole broker and needs `explorer.allowFullBrokerScan`.
 
 ### Proposed templates
+
+Sparkplug B devices are proposed too: the devices of one edge node (`{station}` in `deviceId`), devices with the same id under several edge nodes (`{station}` in `edgeNodeId`), and the edge nodes of a group. Metrics that at least half of the stations have become the variables.
 
 After a browse, `SuggestedTemplates` lists templates the explorer proposes (see [section 7](#7-station-templates)). For every level of the tree, it groups the topics by what comes before that level; the values at that level are candidate stations, and what comes after is a candidate variable. A group of at least `minTemplateStations` stations that share variables becomes a proposal:
 
@@ -397,7 +531,7 @@ A group is not proposed when a better proposal already reads almost all its topi
 
 While a browse runs, a topic that is both browsed and registered in a station may be delivered twice by some brokers. The value is the same, but `ValueChanged` can fire twice for it.
 
-## 10. Security
+## 11. Security
 
 ### TLS
 
@@ -591,9 +725,9 @@ The secret is read at every connection (so a changed environment variable or a n
 
 ### What the driver does not do
 
-It never publishes, never writes anything to disk (except the temporary Windows key container described in [Client certificates](#client-certificates)), and logs payloads only at `Debug` level.
+It never publishes (except Sparkplug B Rebirth requests, only if `sparkplug.allowRebirthRequests` is on), never writes anything to disk (except the temporary Windows key container described in [Client certificates](#client-certificates)), and logs payloads only at `Debug` level.
 
-## 11. Connection states and reconnection
+## 12. Connection states and reconnection
 
 ```mermaid
 stateDiagram-v2
@@ -612,7 +746,7 @@ stateDiagram-v2
 - While `Disconnected`, `ReadStationAsync` and `BrowseAsync` throw `DriverNotConnectedException`.
 - Each connection starts a clean session: the broker keeps nothing for the driver. Messages published while the driver was away are lost, except the retained ones, which arrive again.
 
-## 12. Quality and status
+## 13. Quality and status
 
 | Status | Quality | Meaning |
 | --- | --- | --- |
@@ -621,13 +755,16 @@ stateDiagram-v2
 | `BadNoData` | Bad | Nothing has arrived on the topic yet. |
 | `BadInvalidJson` | Bad | The variable has a `jsonPath` but the payload is not JSON. |
 | `BadPathNotFound` | Bad | The `jsonPath` is not in the payload. |
-| `BadNullValue` | Bad | The value is JSON `null`. |
+| `BadNullValue` | Bad | The value is JSON `null`, or the Sparkplug metric is null. |
 | `BadTypeMismatch` | Bad | The value cannot be converted to the `dataType`. `Error` shows the text. |
 | `BadSubscriptionRejected` | Bad | The broker refused the subscription, usually an access rule. |
+| `BadNodeOffline` | Bad | Sparkplug B: the edge node went offline (`NDEATH`). Also for its devices' variables. |
+| `BadDeviceOffline` | Bad | Sparkplug B: the device went offline (`DDEATH`). |
+| `BadWaitingForBirth` | Bad | Sparkplug B: metrics arrive by alias, and the driver connected after the BIRTH that names them (see [Starting after the BIRTH](#starting-after-the-birth)). |
 
 "Recent" is measured from the time the message **arrived**, not from the time inside the payload, so a device with a wrong clock does not make its values look old.
 
-## 13. Logging
+## 14. Logging
 
 Pass an `ILoggerFactory` to `MqttDriverFactory.Create`; the application decides where messages go. Without one, nothing is logged.
 
@@ -637,7 +774,7 @@ Pass an `ILoggerFactory` to `MqttDriverFactory.Create`; the application decides 
 | Warning | Connection lost, failed reconnection, refused subscription, insecure settings. |
 | Debug | Every message with its payload, and every conversion problem. **Payloads may contain sensitive data: do not enable Debug in production unless needed.** |
 
-## 14. The sample program
+## 15. The sample program
 
 `samples/MqttDriver.Sample` uses the driver like an application would. With the test server running on the same PC:
 
@@ -655,13 +792,16 @@ dotnet run --project samples/MqttDriver.Sample -- browse examples/config.json
 dotnet run --project samples/MqttDriver.Sample -- protect
 ```
 
-## 15. Troubleshooting
+## 16. Troubleshooting
 
 | Symptom | Likely cause |
 | --- | --- |
 | `ConnectAsync` fails with a timeout | Wrong host or port, firewall, or TLS on/off not matching the broker's port. |
 | Connected, but every variable stays `BadNoData` | The topics are not retained and nothing was published yet, or the topic is spelled differently (topics are case-sensitive). Use `BrowseAsync` to see the real topics. |
 | `BadSubscriptionRejected` | The broker's access rules do not let this user read that topic. |
+| Sparkplug variables stay `BadNoData` | `groupId`, `edgeNodeId`, `deviceId` or `metric` do not match what the node publishes (all case-sensitive), or the metric belongs to the node and not the device (or the other way round). Browse `spBv1.0/#` to see the topics. |
+| Sparkplug variables show `BadWaitingForBirth` | The driver connected after the node's BIRTH and the node sends values by alias. They are read after the next BIRTH, when the node or device restarts. |
+| "sequence jumped" warnings | Sparkplug messages were lost between the node and the driver: an overloaded broker or network, or QoS 0 messages dropped. |
 | The driver keeps disconnecting and reconnecting | Another client uses the same `clientId`. |
 | `BadTypeMismatch` on numbers | The payload uses a comma as decimal separator, or the value has decimals and the type is `Int32`/`Int64`. |
 | `MqttBrokerRefusedException: BadUserNameOrPassword` | Wrong user name, password or token. With a JWT: wrong audience or issuer for this broker, or the token's signature is not trusted by the broker. |

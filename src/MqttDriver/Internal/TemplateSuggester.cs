@@ -67,7 +67,7 @@ internal static class TemplateSuggester
     private static void Collect(TopicNode node, List<Leaf> leaves)
     {
         // Binary payloads (Sparkplug B and others) cannot be read as variables yet.
-        if (node.HasMessages && node.Kind != PayloadKind.Binary && node.Topic.Length > 0)
+        if (node.HasMessages && node.Kind is not (PayloadKind.Binary or PayloadKind.Sparkplug) && node.Topic.Length > 0)
             leaves.Add(new Leaf(node.Topic.Split('/'), node));
         foreach (var child in node.Children)
             Collect(child, leaves);

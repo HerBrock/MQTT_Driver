@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using MQTTnet;
 using MQTTnet.Protocol;
 using MqttDriver.Configuration;
+using MqttDriver.Internal.Sparkplug;
 
 namespace MqttDriver.Internal;
 
@@ -21,6 +22,7 @@ internal sealed class MqttClientDriver : IMqttDriver
     private readonly ILogger _logger;
     private readonly IMqttClient _client;
     private readonly StationRegistry _registry;
+    private readonly SparkplugReceiver _sparkplug;
     private readonly string _clientId;
 
     // Only one Connect or Disconnect at a time.
@@ -58,6 +60,8 @@ internal sealed class MqttClientDriver : IMqttDriver
         _secrets = new SecretResolver(secretProvider);
         _logger = loggerFactory.CreateLogger<MqttClientDriver>();
         _registry = new StationRegistry(config.Subscription.StaleAfterMs);
+        _sparkplug = new SparkplugReceiver(_registry, _logger,
+            config.Sparkplug.AllowRebirthRequests ? RequestRebirth : null, config.Sparkplug.RebirthMinIntervalMs);
         _clientId = string.IsNullOrWhiteSpace(config.ClientId) ? ClientOptionsFactory.DefaultClientId() : config.ClientId;
 
         _client = new MqttClientFactory().CreateMqttClient();
@@ -251,12 +255,18 @@ internal sealed class MqttClientDriver : IMqttDriver
                 var reason = finished == explorer.LimitReached ? await explorer.LimitReached : BrowseStopReason.TimeElapsed;
 
                 var tree = explorer.BuildTree();
+                var sparkplug = explorer.BuildSparkplug();
                 var browse = new BrowseResult(root, started, DateTime.UtcNow - started, reason,
                     explorer.MessagesReceived, explorer.TopicCount, tree)
                 {
                     SuggestedTemplates = options.SuggestTemplates
                         ? TemplateSuggester.Suggest(tree, options.MinTemplateStations, options.MaxSuggestedTemplates)
-                        : []
+                            .Concat(SparkplugTemplateSuggester.Suggest(sparkplug, options.MinTemplateStations, options.MaxSuggestedTemplates))
+                            .OrderByDescending(t => t.StationValues.Count * t.Template.Variables.Count)
+                            .Take(options.MaxSuggestedTemplates)
+                            .ToList()
+                        : [],
+                    SparkplugDevices = sparkplug
                 };
                 _logger.LogInformation("Browse finished ({Reason}): {Topics} topics, {Messages} messages, {Templates} templates proposed",
                     reason, browse.TopicCount, browse.MessagesReceived, browse.SuggestedTemplates.Count);
@@ -310,6 +320,11 @@ internal sealed class MqttClientDriver : IMqttDriver
         var message = e.ApplicationMessage;
         _explorer?.OnMessage(message.Topic, message.Payload, message.Retain);
 
+        // Sparkplug B: binary payloads with many metrics, and edge node state to follow.
+        if (_sparkplug.TryHandle(message.Topic, message.Payload, DateTime.UtcNow, b => RaiseValueChanged(b.StationId, b.ToValue(DateTime.UtcNow)),
+                t => ReportDiscovery(_registry.TryDiscoverSparkplug(t))))
+            return Task.CompletedTask;
+
         var bindings = _registry.Route(message.Topic);
         if (bindings.Length == 0 && _registry.Discovering)
         {
@@ -338,9 +353,37 @@ internal sealed class MqttClientDriver : IMqttDriver
         return Task.CompletedTask;
     }
 
-    private void Discover(string topic)
+    /// <summary>
+    /// Publishes a Sparkplug Rebirth request (NCMD) to an edge node. Only with sparkplug.allowRebirthRequests: it is the
+    /// only message the driver ever publishes. Not awaited, so the receive thread never waits for the broker.
+    /// </summary>
+    private void RequestRebirth(string groupId, string edgeNodeId)
     {
-        var outcome = _registry.TryDiscover(topic);
+        var message = new MqttApplicationMessageBuilder()
+            .WithTopic(SparkplugCommands.RebirthTopic(groupId, edgeNodeId))
+            .WithPayload(SparkplugCommands.RebirthPayload(DateTime.UtcNow))
+            .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtMostOnce)
+            .WithRetainFlag(false)
+            .Build();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var result = await _client.PublishAsync(message, CancellationToken.None);
+                if (!result.IsSuccess)
+                    _logger.LogWarning("The broker refused the Rebirth request to {Group}/{Node}: {Reason}", groupId, edgeNodeId, result.ReasonCode);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning("Could not send the Rebirth request to {Group}/{Node}: {Error}", groupId, edgeNodeId, ex.Message);
+            }
+        });
+    }
+
+    private void Discover(string topic) => ReportDiscovery(_registry.TryDiscover(topic));
+
+    private void ReportDiscovery(DiscoveryOutcome outcome)
+    {
         foreach (var template in outcome.LimitReached)
             _logger.LogWarning("Template {Template} reached discovery.maxStations ({Max}); new stations are ignored",
                 template.Id, template.Definition.Discovery.MaxStations);

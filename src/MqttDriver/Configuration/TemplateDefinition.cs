@@ -29,6 +29,12 @@ public sealed class TemplateDefinition
     public int? StaleAfterMs { get; set; }
 
     /// <summary>
+    /// Optional. Sparkplug B template: <c>{station}</c> goes in <see cref="SparkplugSource.EdgeNodeId"/> or
+    /// <see cref="SparkplugSource.DeviceId"/> (the whole value), and the variables name metrics instead of topics.
+    /// </summary>
+    public SparkplugSource? Sparkplug { get; set; }
+
+    /// <summary>
     /// The variables of every station. Each topic must contain <c>{station}</c> exactly once,
     /// as a whole level: <c>plant/{station}/temperature</c> is valid, <c>plant/st{station}/temperature</c> is not.
     /// </summary>
@@ -61,10 +67,17 @@ public sealed class TemplateDefinition
             StationId = StationIdFor(stationValue),
             Description = Description,
             StaleAfterMs = StaleAfterMs,
+            Sparkplug = Sparkplug is null ? null : new SparkplugSource
+            {
+                GroupId = Sparkplug.GroupId,
+                EdgeNodeId = Sparkplug.EdgeNodeId.Replace(Placeholder, stationValue, StringComparison.Ordinal),
+                DeviceId = Sparkplug.DeviceId?.Replace(Placeholder, stationValue, StringComparison.Ordinal)
+            },
             Variables = Variables.Select(v => new VariableDefinition
             {
                 Name = v.Name,
-                Topic = v.Topic.Replace(Placeholder, stationValue, StringComparison.Ordinal),
+                Topic = (v.Topic ?? "").Replace(Placeholder, stationValue, StringComparison.Ordinal),
+                Metric = v.Metric,
                 DataType = v.DataType,
                 JsonPath = v.JsonPath,
                 TimestampPath = v.TimestampPath,

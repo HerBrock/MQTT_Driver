@@ -1,18 +1,19 @@
 # MQTT Driver
 
-**Version:** 0.4.2  
+**Version:** 0.5.2  
 **Description:** C# client library that reads live data from MQTT brokers for other applications.
 
-MQTT Driver connects to an MQTT broker, listens to the topics of the stations an application asks for, and returns each value with its timestamp and quality. It never publishes: it only listens. It follows the shape of [OPCUA_Driver](https://github.com/HerBrock/OPCUA_Driver), so an application can use both drivers in the same way.
+MQTT Driver connects to an MQTT broker, listens to the topics of the stations an application asks for, and returns each value with its timestamp and quality. It only listens: it never publishes, except an optional Sparkplug B Rebirth request that the application must turn on. It follows the shape of [OPCUA_Driver](https://github.com/HerBrock/OPCUA_Driver), so an application can use both drivers in the same way.
 
 ## Features
 
 - Reads stations on demand from an in-memory cache (`ReadStationAsync`), and reports each new value as it arrives (`ValueChanged`).
 - Plain-text and JSON payloads, with a JSON path per variable, converted to the requested type.
+- Sparkplug B (3.0): stations that are edge nodes or devices, with variables named by metric. Follows BIRTH, DATA and DEATH messages, aliases, sequence numbers and sessions (bdSeq), and converts every Sparkplug data type, including arrays, data sets and templates (as JSON). Templates and discovery for Sparkplug devices, and the explorer lists Sparkplug nodes, devices and metrics. Its own Protocol Buffers decoder, with no extra dependency.
 - Every value comes with source and arrival timestamps and a `Good`, `Uncertain` or `Bad` quality with its reason. A failing variable never fails the rest of the station.
 - Station templates: the variables shared by many stations are written once with a `{station}` placeholder. Stations come from an explicit list or are discovered from the broker with include/exclude filters and a station limit, using one wildcard subscription per variable instead of one per topic.
 - Explorer (`BrowseAsync`) that lists the topics under a root with sample payloads and JSON paths, with limits so it never runs forever on a large broker, and proposes station templates from what it found.
-- Only listens: never publishes. Automatic reconnection with growing waits.
+- Only listens: never publishes (Sparkplug B Rebirth requests are an opt-in exception). Automatic reconnection with growing waits.
 - TCP or WebSocket (ws/wss). TLS 1.2+ with strict certificate checks. User/password with the password in an environment variable or encrypted with Windows DPAPI, JWT tokens renewed before they expire, Azure SAS tokens signed by the driver, MQTT 5 enhanced authentication (Azure Event Grid OAUTH2-JWT), and client certificates (mutual TLS, AWS IoT) from PFX/PEM files or the Windows certificate store. Secrets can come from environment variables, DPAPI or the application itself.
 - MQTT 5.0 and 3.1.1. Windows and Linux (.NET 10), built and tested on both with GitHub Actions.
 

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net;
 using System.Net.Sockets;
 using MQTTnet;
@@ -75,6 +76,20 @@ internal sealed class TestBroker : IAsyncDisposable
             .Build();
         return _server.InjectApplicationMessage(new InjectedMqttApplicationMessage(message) { SenderClientId = "test-device" });
     }
+
+    /// <summary>Publishes a binary message (for example a Sparkplug B payload).</summary>
+    public Task PublishAsync(string topic, byte[] payload)
+    {
+        var message = new MqttApplicationMessageBuilder()
+            .WithTopic(topic)
+            .WithPayload(payload)
+            .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce)
+            .Build();
+        return _server.InjectApplicationMessage(new InjectedMqttApplicationMessage(message) { SenderClientId = "test-edge-node" });
+    }
+
+    /// <summary>Messages that clients (not the tests' simulated devices) published, in order.</summary>
+    public List<(string Topic, byte[] Payload)> PublishedByClients { get; } = [];
 
     /// <summary>Topics some client is currently subscribed to (as seen through subscribe/unsubscribe events).</summary>
     public HashSet<string> Subscriptions { get; } = new(StringComparer.Ordinal);
@@ -154,6 +169,12 @@ internal sealed class TestBroker : IAsyncDisposable
                 e.ReasonCode = MqttConnectReasonCode.BadUserNameOrPassword;
             if (OnValidating is { } extra)
                 await extra(e);
+        };
+        server.InterceptingPublishAsync += e =>
+        {
+            if (e.ClientId is not ("test-device" or "test-edge-node"))
+                lock (PublishedByClients) PublishedByClients.Add((e.ApplicationMessage.Topic, e.ApplicationMessage.Payload.ToArray()));
+            return Task.CompletedTask;
         };
         server.InterceptingSubscriptionAsync += e =>
         {

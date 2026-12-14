@@ -219,6 +219,10 @@ public static class ConfigLoader
         if (c.Explorer is null) errors.Add("explorer is required.");
         else ValidateExplorer(c.Explorer, errors);
 
+        if (c.Sparkplug is null) errors.Add("sparkplug must not be null; leave it out for the defaults.");
+        else if (c.Sparkplug.RebirthMinIntervalMs < 1_000)
+            errors.Add("sparkplug.rebirthMinIntervalMs must be at least 1000 (one second).");
+
         return errors;
     }
 
@@ -420,6 +424,16 @@ public static class ConfigLoader
         }
     }
 
+    private static void ValidateSparkplugSource(SparkplugSource s, string where, List<string> errors)
+    {
+        if (!IsValidTopicLevel(s.GroupId, out var groupError))
+            errors.Add($"{where}.groupId '{s.GroupId}' {groupError}.");
+        if (!IsValidTopicLevel(s.EdgeNodeId, out var nodeError))
+            errors.Add($"{where}.edgeNodeId '{s.EdgeNodeId}' {nodeError}.");
+        if (s.DeviceId is not null && !IsValidTopicLevel(s.DeviceId, out var deviceError))
+            errors.Add($"{where}.deviceId '{s.DeviceId}' {deviceError}.");
+    }
+
     private static void ValidateExplorer(ExplorerOptions e, List<string> errors)
     {
         if (!string.IsNullOrEmpty(e.DefaultRootTopic) && !IsValidTopic(e.DefaultRootTopic, out var error))
@@ -449,6 +463,9 @@ public static class ConfigLoader
         if (s.StaleAfterMs is <= 0)
             errors.Add("staleAfterMs must be greater than 0.");
 
+        if (s.Sparkplug is not null)
+            ValidateSparkplugSource(s.Sparkplug, "sparkplug", errors);
+
         if (s.Variables is null || s.Variables.Count == 0)
         {
             errors.Add("variables must contain at least one variable.");
@@ -471,16 +488,31 @@ public static class ConfigLoader
             else if (!seen.Add(v.Name))
                 errors.Add($"{where}.name '{v.Name}' is duplicated.");
 
-            if (!IsValidTopic(v.Topic, out var topicError))
-                errors.Add($"{where}.topic '{v.Topic}' {topicError}.");
+            if (s.Sparkplug is not null)
+            {
+                // Sparkplug: the metric's name instead of a topic; the payload is not JSON.
+                if (string.IsNullOrWhiteSpace(v.Metric))
+                    errors.Add($"{where}.metric is required in a Sparkplug station (the metric's name, as in the BIRTH).");
+                if (!string.IsNullOrEmpty(v.Topic))
+                    errors.Add($"{where}.topic must be empty in a Sparkplug station: the driver finds the metric by its name.");
+                if (!string.IsNullOrWhiteSpace(v.JsonPath) || !string.IsNullOrWhiteSpace(v.TimestampPath))
+                    errors.Add($"{where}: jsonPath and timestampPath do not apply to Sparkplug metrics.");
+            }
+            else
+            {
+                if (!IsValidTopic(v.Topic, out var topicError))
+                    errors.Add($"{where}.topic '{v.Topic}' {topicError}.");
+                if (v.Metric is not null)
+                    errors.Add($"{where}.metric is only for Sparkplug stations: add the station's sparkplug section.");
+            }
 
             if (!Enum.IsDefined(v.DataType))
                 errors.Add($"{where}.dataType is not valid.");
 
-            if (!string.IsNullOrWhiteSpace(v.JsonPath) && !JsonPath.TryParse(v.JsonPath, out _, out var pathError))
+            if (s.Sparkplug is null && !string.IsNullOrWhiteSpace(v.JsonPath) && !JsonPath.TryParse(v.JsonPath, out _, out var pathError))
                 errors.Add($"{where}.jsonPath '{v.JsonPath}' is not valid: {pathError}.");
 
-            if (!string.IsNullOrWhiteSpace(v.TimestampPath) && !JsonPath.TryParse(v.TimestampPath, out _, out var tsError))
+            if (s.Sparkplug is null && !string.IsNullOrWhiteSpace(v.TimestampPath) && !JsonPath.TryParse(v.TimestampPath, out _, out var tsError))
                 errors.Add($"{where}.timestampPath '{v.TimestampPath}' is not valid: {tsError}.");
 
             if (v.StaleAfterMs is <= 0)
@@ -518,10 +550,12 @@ public static class ConfigLoader
             var asStation = new StationDefinition
             {
                 StationId = "x",
+                Sparkplug = t.Sparkplug is null ? null : new SparkplugSource(),
                 Variables = t.Variables.Select(v => v is null ? null! : new VariableDefinition
                 {
                     Name = v.Name,
                     Topic = (v.Topic ?? "").Replace(placeholder, "x", StringComparison.Ordinal),
+                    Metric = v.Metric,
                     DataType = v.DataType,
                     JsonPath = v.JsonPath,
                     TimestampPath = v.TimestampPath,
@@ -530,7 +564,7 @@ public static class ConfigLoader
             };
             errors.AddRange(ValidateStation(asStation).Where(e => e.StartsWith("variables[", StringComparison.Ordinal)));
 
-            for (var i = 0; i < t.Variables.Count; i++)
+            for (var i = 0; t.Sparkplug is null && i < t.Variables.Count; i++)
             {
                 var topic = t.Variables[i]?.Topic;
                 if (string.IsNullOrEmpty(topic))
@@ -542,6 +576,22 @@ public static class ConfigLoader
                 else if (topic.Replace(placeholder, "", StringComparison.Ordinal).IndexOfAny(['{', '}']) >= 0)
                     errors.Add($"variables[{i}].topic '{topic}' has braces other than {placeholder}; check the spelling of the placeholder.");
             }
+        }
+
+        if (t.Sparkplug is { } sp)
+        {
+            ValidateSparkplugSource(new SparkplugSource
+            {
+                GroupId = sp.GroupId,
+                EdgeNodeId = sp.EdgeNodeId?.Replace(placeholder, "x", StringComparison.Ordinal) ?? "",
+                DeviceId = sp.DeviceId?.Replace(placeholder, "x", StringComparison.Ordinal)
+            }, "sparkplug", errors);
+            var inNode = sp.EdgeNodeId == placeholder;
+            var inDevice = sp.DeviceId == placeholder;
+            if (sp.GroupId?.Contains(placeholder, StringComparison.Ordinal) == true)
+                errors.Add($"sparkplug.groupId cannot contain {placeholder}: put it in edgeNodeId or deviceId.");
+            if (inNode == inDevice)
+                errors.Add($"sparkplug: exactly one of edgeNodeId and deviceId must be {placeholder} (the whole value).");
         }
 
         var stations = t.Stations ?? [];

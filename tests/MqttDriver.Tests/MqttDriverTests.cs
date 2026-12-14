@@ -116,7 +116,10 @@ public class MqttDriverTests : IAsyncLifetime
         await _broker.PublishAsync("plant/EST01/temp", "hot");          // not a number
         await _broker.PublishAsync("plant/EST01/data", """{ "p": 2 }"""); // no "alarm"
 
+        // The variables of one message are updated one after the other: wait until both of its variables have
+        // been decoded, not only the first one, or a read in between sees Alarm still without data.
         await WaitForGood(driver, station, "Pressure");
+        await WaitUntil(async () => (await driver.ReadStationAsync(station)).Values.Single(v => v.Name == "Alarm").Status != VariableStatus.BadNoData);
         var values = (await driver.ReadStationAsync(station)).Values.ToDictionary(v => v.Name);
 
         Assert.Equal(VariableStatus.BadTypeMismatch, values["Temperature"].Status);
