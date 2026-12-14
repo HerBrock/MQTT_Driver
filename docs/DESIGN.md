@@ -6,7 +6,7 @@ This document records how the driver is built and why. The usage guide (how to c
 
 MQTT Driver is a C# (.NET 10) library that connects to one MQTT broker, receives the data of the stations the application asks for, and returns each value with its timestamp and quality. It follows the shape of [OPCUA_Driver](https://github.com/HerBrock/OPCUA_Driver) so an application can treat both drivers alike.
 
-The driver **only listens**: it subscribes, it never publishes (not even a Last Will or a status message), so it interferes as little as possible with the broker.
+The driver **only listens**: it subscribes, it never publishes (not even a Last Will or a status message), so it interferes as little as possible with the broker. The one exception, decided on 2026-12-14 and off by default, is the Sparkplug B Rebirth request (`sparkplug.allowRebirthRequests`).
 
 Out of scope for now: storing history, screens or alarms (the application's job), and writing values to devices (a later version).
 

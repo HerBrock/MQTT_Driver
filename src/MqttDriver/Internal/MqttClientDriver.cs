@@ -60,7 +60,8 @@ internal sealed class MqttClientDriver : IMqttDriver
         _secrets = new SecretResolver(secretProvider);
         _logger = loggerFactory.CreateLogger<MqttClientDriver>();
         _registry = new StationRegistry(config.Subscription.StaleAfterMs);
-        _sparkplug = new SparkplugReceiver(_registry, _logger);
+        _sparkplug = new SparkplugReceiver(_registry, _logger,
+            config.Sparkplug.AllowRebirthRequests ? RequestRebirth : null, config.Sparkplug.RebirthMinIntervalMs);
         _clientId = string.IsNullOrWhiteSpace(config.ClientId) ? ClientOptionsFactory.DefaultClientId() : config.ClientId;
 
         _client = new MqttClientFactory().CreateMqttClient();
@@ -350,6 +351,33 @@ internal sealed class MqttClientDriver : IMqttDriver
             RaiseValueChanged(binding.StationId, binding.ToValue(now));
         }
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Publishes a Sparkplug Rebirth request (NCMD) to an edge node. Only with sparkplug.allowRebirthRequests: it is the
+    /// only message the driver ever publishes. Not awaited, so the receive thread never waits for the broker.
+    /// </summary>
+    private void RequestRebirth(string groupId, string edgeNodeId)
+    {
+        var message = new MqttApplicationMessageBuilder()
+            .WithTopic(SparkplugCommands.RebirthTopic(groupId, edgeNodeId))
+            .WithPayload(SparkplugCommands.RebirthPayload(DateTime.UtcNow))
+            .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtMostOnce)
+            .WithRetainFlag(false)
+            .Build();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var result = await _client.PublishAsync(message, CancellationToken.None);
+                if (!result.IsSuccess)
+                    _logger.LogWarning("The broker refused the Rebirth request to {Group}/{Node}: {Reason}", groupId, edgeNodeId, result.ReasonCode);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning("Could not send the Rebirth request to {Group}/{Node}: {Error}", groupId, edgeNodeId, ex.Message);
+            }
+        });
     }
 
     private void Discover(string topic) => ReportDiscovery(_registry.TryDiscover(topic));

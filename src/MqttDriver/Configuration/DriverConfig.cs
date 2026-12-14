@@ -25,6 +25,7 @@ public sealed class DriverConfig
     public ReconnectOptions Reconnect { get; set; } = new();
     public SubscriptionOptions Subscription { get; set; } = new();
     public ExplorerOptions Explorer { get; set; } = new();
+    public SparkplugOptions Sparkplug { get; set; } = new();
 }
 
 public sealed class BrokerOptions
@@ -324,6 +325,21 @@ public sealed class ReconnectOptions
 
     /// <summary>Maximum wait between retries.</summary>
     public int MaxDelayMs { get; set; } = 60_000;
+}
+
+/// <summary>Sparkplug B options for the whole driver.</summary>
+public sealed class SparkplugOptions
+{
+    /// <summary>
+    /// Off by default: the driver only listens. On: when the driver does not know an edge node's metric names
+    /// (it connected after the BIRTH) or sees lost messages, it publishes a Rebirth command
+    /// (<c>NCMD</c> with <c>Node Control/Rebirth = true</c>) so the node sends a new BIRTH. This is the only
+    /// message the driver can ever publish, and the broker's access rules must allow it.
+    /// </summary>
+    public bool AllowRebirthRequests { get; set; }
+
+    /// <summary>The least time between two Rebirth requests to the same edge node, so a node is never flooded.</summary>
+    public int RebirthMinIntervalMs { get; set; } = 60_000;
 }
 
 /// <summary>How the driver listens. It never publishes: it only subscribes.</summary>
