@@ -173,12 +173,13 @@ The application chooses how the driver proves who it is with `type`. Every secre
 
 | Field | Default | Description |
 | --- | --- | --- |
-| `type` | `Anonymous` | `Anonymous` (no credentials), `UserName` (user name and password) or `Jwt` (a token, see [Tokens (JWT)](#tokens-jwt)). Azure SAS tokens and MQTT 5 enhanced authentication will follow in 0.4.x. |
-| `userName` | none | Required with `UserName`. With `Jwt`, optional: sent with the token when the broker wants a fixed user name (empty if not set). |
+| `type` | `Anonymous` | `Anonymous` (no credentials), `UserName` (user name and password), `Jwt` (a token, see [Tokens (JWT)](#tokens-jwt)) or `AzureSas` (a token the driver signs, see [Azure SAS tokens](#azure-sas-tokens)). MQTT 5 enhanced authentication will follow in 0.4.2. |
+| `userName` | none | Required with `UserName` and `AzureSas`. With `Jwt`, optional: sent with the token when the broker wants a fixed user name (empty if not set). |
 | `password` | none | `UserName` only, optional. |
 | `token` | none | `Jwt` only, required. Where the token comes from. |
 | `tokenIn` | `Password` | `Jwt` only. `Password` (most brokers) or `UserName` (the token is the user name and no password is sent). |
-| `renewBeforeExpirySeconds` | `60` | `Jwt` only. Reconnect with a new token this many seconds before the current one expires. `0` turns renewal off. |
+| `sas` | none | `AzureSas` only, required: `resourceUri`, `key`, `keyName`, `validitySeconds` (see [Azure SAS tokens](#azure-sas-tokens)). |
+| `renewBeforeExpirySeconds` | `60` | `Jwt` and `AzureSas`. Reconnect with a new token this many seconds before the current one expires (for a short token, halfway through its life at the latest). `0` turns renewal off. |
 
 ### `timeouts`
 
@@ -436,6 +437,36 @@ The source must therefore give a **fresh** token when asked: `Application` is th
 
 A token without `exp` is sent as is and never renewed. A token that is not a JWT at all (an opaque access key) also works: the driver just sends it.
 
+### Azure SAS tokens
+
+Azure IoT Hub accepts a **Shared Access Signature** (SAS) token as the password. Unlike a JWT, the driver makes it itself: it signs the resource and an expiry time with a shared access key (HMAC-SHA256), and makes a new token at every connection and before the current one expires.
+
+```json
+"clientId": "plant-driver",
+"tls": { "enabled": true },
+"authentication": {
+  "type": "AzureSas",
+  "userName": "contoso.azure-devices.net/plant-driver/?api-version=2021-04-12",
+  "sas": {
+    "resourceUri": "contoso.azure-devices.net/devices/plant-driver",
+    "key": { "source": "Environment", "name": "IOTHUB_DEVICE_KEY" },
+    "keyName": null,
+    "validitySeconds": 3600
+  }
+}
+```
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `sas.resourceUri` | required | What the token grants access to. IoT Hub device: `{hub}.azure-devices.net/devices/{deviceId}`. |
+| `sas.key` | required | The shared access key, Base64 as Azure shows it, from a secret source (environment variable, DPAPI or the application). Never written in the JSON. |
+| `sas.keyName` | none | The shared access policy the key belongs to (added as `skn`). Leave it empty for a device's own key. |
+| `sas.validitySeconds` | `3600` | How long each token is valid, from 60 seconds to 1 year. Short tokens limit the damage if one leaks. |
+
+For IoT Hub, `clientId` must be the device id, `userName` is `{hub}.azure-devices.net/{deviceId}/?api-version=2021-04-12`, the port is 8883 with TLS, and the protocol MQTT 3.1.1 or 5.0.
+
+**Be aware:** IoT Hub is not a general publish/subscribe broker. A device can only subscribe to its own topics (cloud-to-device messages `devices/{deviceId}/messages/devicebound/#`, twin and method topics), so the driver cannot read other devices' data through it. To read plant data from Azure, a general MQTT broker such as **Azure Event Grid's MQTT broker** fits better; it uses client certificates or JWT tokens (MQTT 5 enhanced authentication, coming in 0.4.2).
+
 ### Client certificates
 
 Some brokers do not use passwords: each client proves who it is with a certificate and its private key (mutual TLS). AWS IoT Core works this way, and so do many company brokers. The certificate is used on top of `tls.enabled`; `authentication` can stay `Anonymous`, or add a user name if the broker asks for both.
@@ -599,6 +630,7 @@ dotnet run --project samples/MqttDriver.Sample -- protect
 | The driver keeps disconnecting and reconnecting | Another client uses the same `clientId`. |
 | `BadTypeMismatch` on numbers | The payload uses a comma as decimal separator, or the value has decimals and the type is `Int32`/`Int64`. |
 | `MqttBrokerRefusedException: BadUserNameOrPassword` | Wrong user name, password or token. With a JWT: wrong audience or issuer for this broker, or the token's signature is not trusted by the broker. |
+| `AzureSas` refused with `BadUserNameOrPassword` or `NotAuthorized` | `clientId` is not the device id, `userName` does not match the hub and device, `resourceUri` is for another device, or the key is not the device's (or policy's) current key. Check that the PC's clock is right: the token's expiry is computed from it. |
 | "The token expired at ..." | The token source still has an old token. Renew it at the source, or check the clocks of the PC and the identity provider. |
 | Mutual TLS: the connection closes during the handshake | The broker does not trust the client certificate (wrong CA, not registered or not active in AWS IoT), or its policy does not allow this `clientId`. |
 | AWS IoT on port 443 fails right away | `tls.alpnProtocols` must be `["x-amzn-mqtt-ca"]` on port 443. |

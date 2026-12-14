@@ -326,6 +326,8 @@ public static class ConfigLoader
                     ValidateSecret(a.Password, "authentication.password", errors);
                 if (a.Token is not null)
                     errors.Add("authentication.token is only for type Jwt.");
+                if (a.Sas is not null)
+                    errors.Add("authentication.sas is only for type AzureSas.");
                 break;
 
             case AuthenticationType.Jwt:
@@ -341,6 +343,30 @@ public static class ConfigLoader
                     errors.Add("authentication.userName must be empty when tokenIn is UserName: the token is the user name.");
                 if (a.RenewBeforeExpirySeconds < 0)
                     errors.Add("authentication.renewBeforeExpirySeconds must be 0 or greater.");
+                if (a.Sas is not null)
+                    errors.Add("authentication.sas is only for type AzureSas.");
+                break;
+
+            case AuthenticationType.AzureSas:
+                if (string.IsNullOrWhiteSpace(a.UserName))
+                    errors.Add("authentication.userName is required when type is AzureSas (for IoT Hub: {hub}.azure-devices.net/{deviceId}/?api-version=2021-04-12).");
+                if (a.Password is not null || a.Token is not null)
+                    errors.Add("authentication.password and authentication.token are not used with type AzureSas: the driver makes the token.");
+                if (a.RenewBeforeExpirySeconds < 0)
+                    errors.Add("authentication.renewBeforeExpirySeconds must be 0 or greater.");
+                if (a.Sas is null)
+                {
+                    errors.Add("authentication.sas is required when type is AzureSas.");
+                    break;
+                }
+                if (string.IsNullOrWhiteSpace(a.Sas.ResourceUri))
+                    errors.Add("authentication.sas.resourceUri is required (for IoT Hub: {hub}.azure-devices.net/devices/{deviceId}).");
+                if (a.Sas.Key is null)
+                    errors.Add("authentication.sas.key is required.");
+                else
+                    ValidateSecret(a.Sas.Key, "authentication.sas.key", errors);
+                if (a.Sas.ValiditySeconds is < 60 or > 31_536_000)
+                    errors.Add("authentication.sas.validitySeconds must be between 60 (1 minute) and 31536000 (1 year).");
                 break;
 
             default:

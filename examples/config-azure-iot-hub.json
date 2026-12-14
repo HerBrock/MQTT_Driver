@@ -1,0 +1,24 @@
+{
+  // Azure IoT Hub with a SAS token the driver signs with the device key (read from IOTHUB_DEVICE_KEY).
+  // clientId must be the device id. IoT Hub only lets a device subscribe to its own topics: see docs/USAGE.md.
+  "schemaVersion": 1,
+  "broker": {
+    "host": "contoso.azure-devices.net",
+    "port": 8883,
+    "protocolVersion": "V311"
+  },
+  "clientId": "plant-driver",
+  "tls": {
+    "enabled": true
+  },
+  "authentication": {
+    "type": "AzureSas",
+    "userName": "contoso.azure-devices.net/plant-driver/?api-version=2021-04-12",
+    "sas": {
+      "resourceUri": "contoso.azure-devices.net/devices/plant-driver",
+      "key": { "source": "Environment", "name": "IOTHUB_DEVICE_KEY" },
+      "validitySeconds": 3600
+    },
+    "renewBeforeExpirySeconds": 300
+  }
+}
