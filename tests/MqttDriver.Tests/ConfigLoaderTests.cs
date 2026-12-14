@@ -39,6 +39,9 @@ public class ConfigLoaderTests
 
         var websocket = ConfigLoader.LoadDriverConfig(ExamplesPath("config-websocket.json"));
         Assert.Equal(MqttTransport.WebSocket, websocket.Broker.Transport);
+
+        var jwt = ConfigLoader.LoadDriverConfig(ExamplesPath("config-jwt.json"));
+        Assert.Equal(AuthenticationType.Jwt, jwt.Authentication.Type);
     }
 
     [Fact]
