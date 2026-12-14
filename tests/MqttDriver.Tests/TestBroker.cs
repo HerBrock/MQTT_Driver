@@ -76,6 +76,17 @@ internal sealed class TestBroker : IAsyncDisposable
         return _server.InjectApplicationMessage(new InjectedMqttApplicationMessage(message) { SenderClientId = "test-device" });
     }
 
+    /// <summary>Publishes a binary message (for example a Sparkplug B payload).</summary>
+    public Task PublishAsync(string topic, byte[] payload)
+    {
+        var message = new MqttApplicationMessageBuilder()
+            .WithTopic(topic)
+            .WithPayload(payload)
+            .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce)
+            .Build();
+        return _server.InjectApplicationMessage(new InjectedMqttApplicationMessage(message) { SenderClientId = "test-edge-node" });
+    }
+
     /// <summary>Topics some client is currently subscribed to (as seen through subscribe/unsubscribe events).</summary>
     public HashSet<string> Subscriptions { get; } = new(StringComparer.Ordinal);
 

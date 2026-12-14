@@ -1,4 +1,5 @@
 using MqttDriver.Configuration;
+using MqttDriver.Internal.Sparkplug;
 
 namespace MqttDriver.Internal;
 
@@ -13,16 +14,24 @@ internal sealed class VariableBinding
 {
     private CacheEntry _entry = CacheEntry.NoData;
 
-    public VariableBinding(string stationId, VariableDefinition definition, int staleAfterMs)
+    public VariableBinding(string stationId, VariableDefinition definition, int staleAfterMs, SparkplugSource? sparkplug = null)
     {
         StationId = stationId;
         Definition = definition;
         StaleAfterMs = staleAfterMs;
+        Sparkplug = sparkplug;
+        Topic = sparkplug is null ? definition.Topic : SparkplugTopic.FilterFor(sparkplug);
         ValuePath = string.IsNullOrWhiteSpace(definition.JsonPath) ? null : JsonPath.Parse(definition.JsonPath);
         TimestampPath = string.IsNullOrWhiteSpace(definition.TimestampPath) ? null : JsonPath.Parse(definition.TimestampPath);
     }
 
     public string StationId { get; }
+
+    /// <summary>The station's Sparkplug source, or null for a normal topic.</summary>
+    public SparkplugSource? Sparkplug { get; }
+
+    /// <summary>The variable's topic, or for a Sparkplug metric the filter of its edge node or device messages.</summary>
+    public string Topic { get; }
     public VariableDefinition Definition { get; }
     public int StaleAfterMs { get; }
     public JsonPath? ValuePath { get; }
@@ -46,7 +55,7 @@ internal sealed class VariableBinding
             VariableStatus.Good => (Quality.Good, VariableStatus.Good),
             _ => (Quality.Bad, e.Status)
         };
-        return new VariableValue(Definition.Name, Definition.Topic, e.Value, Definition.DataType,
+        return new VariableValue(Definition.Name, Topic, e.Value, Definition.DataType,
             e.SourceTimestamp, e.ReceivedTimestamp, quality, status, e.Error);
     }
 }
@@ -130,6 +139,10 @@ internal sealed class StationRegistry(int defaultStaleAfterMs)
     private readonly Dictionary<string, RegisteredTemplate> _templates = new(StringComparer.Ordinal);
 
     private IReadOnlyDictionary<string, VariableBinding[]> _routes = new Dictionary<string, VariableBinding[]>();
+
+    // Sparkplug: "group/edgeNode/device" ("group/edgeNode/" for the node's own metrics) -> metric name -> variables.
+    private IReadOnlyDictionary<string, IReadOnlyDictionary<string, VariableBinding[]>> _sparkplug =
+        new Dictionary<string, IReadOnlyDictionary<string, VariableBinding[]>>();
     private HashSet<string> _subscriptions = new(StringComparer.Ordinal);
 
     // Discovery filter -> (template, level of {station}). Read without locking by the receive thread.
@@ -158,6 +171,24 @@ internal sealed class StationRegistry(int defaultStaleAfterMs)
     public VariableBinding[] Route(string topic) =>
         Volatile.Read(ref _routes).TryGetValue(topic, out var bindings) ? bindings : [];
 
+    /// <summary>The variables of one Sparkplug edge node (device null) or device, by metric name. Null if none.</summary>
+    public IReadOnlyDictionary<string, VariableBinding[]>? SparkplugRoute(string groupId, string edgeNodeId, string? deviceId) =>
+        Volatile.Read(ref _sparkplug).GetValueOrDefault(SparkplugTopic.Key(groupId, edgeNodeId, deviceId));
+
+    /// <summary>Every Sparkplug variable of an edge node, its devices' included.</summary>
+    public IEnumerable<VariableBinding> SparkplugNodeBindings(string groupId, string edgeNodeId)
+    {
+        var prefix = SparkplugTopic.Key(groupId, edgeNodeId, null);
+        foreach (var (key, metrics) in Volatile.Read(ref _sparkplug))
+        {
+            if (!key.StartsWith(prefix, StringComparison.Ordinal))
+                continue;
+            foreach (var bindings in metrics.Values)
+            foreach (var binding in bindings)
+                yield return binding;
+        }
+    }
+
     public RegisteredStation? Find(string stationId)
     {
         lock (_lock)
@@ -166,7 +197,8 @@ internal sealed class StationRegistry(int defaultStaleAfterMs)
 
     public static string SignatureOf(StationDefinition s) =>
         string.Join('\n', s.Variables.Select(v =>
-            $"{v.Name}\t{v.Topic}\t{v.DataType}\t{v.JsonPath}\t{v.TimestampPath}\t{v.StaleAfterMs ?? s.StaleAfterMs}"));
+            $"{v.Name}\t{v.Topic}\t{v.Metric}\t{v.DataType}\t{v.JsonPath}\t{v.TimestampPath}\t{v.StaleAfterMs ?? s.StaleAfterMs}"))
+        + (s.Sparkplug is { } sp ? $"\nsparkplug\t{sp.GroupId}\t{sp.EdgeNodeId}\t{sp.DeviceId}" : "");
 
     /// <summary>Adds or replaces a station. Returns the subscriptions that start and stop being needed.</summary>
     public (IReadOnlyList<string> Added, IReadOnlyList<string> Removed) Add(StationDefinition station)
@@ -293,8 +325,9 @@ internal sealed class StationRegistry(int defaultStaleAfterMs)
         var routes = Volatile.Read(ref _routes);
         var wildcard = topicOrFilter.Contains('+') || topicOrFilter.Contains('#');
         var topics = wildcard ? routes.Keys.Where(t => TopicPattern.FilterMatches(topicOrFilter, t)) : [topicOrFilter];
-        foreach (var topic in topics)
-        foreach (var binding in Route(topic))
+        var sparkplug = Volatile.Read(ref _sparkplug).Values.SelectMany(m => m.Values).SelectMany(b => b)
+            .Where(b => b.Topic == topicOrFilter || SparkplugTopic.FilterFor(new SparkplugSource { GroupId = b.Sparkplug!.GroupId, EdgeNodeId = b.Sparkplug.EdgeNodeId }) == topicOrFilter);
+        foreach (var binding in topics.SelectMany(Route).Concat(sparkplug))
         {
             if (binding.Entry.ReceivedTimestamp is null)
                 binding.Entry = new CacheEntry(null, null, null, VariableStatus.BadSubscriptionRejected,
@@ -305,7 +338,7 @@ internal sealed class StationRegistry(int defaultStaleAfterMs)
     private RegisteredStation Create(StationDefinition station, string? templateId, string? value, bool discovered)
     {
         var bindings = station.Variables
-            .Select(v => new VariableBinding(station.StationId, v, v.StaleAfterMs ?? station.StaleAfterMs ?? defaultStaleAfterMs))
+            .Select(v => new VariableBinding(station.StationId, v, v.StaleAfterMs ?? station.StaleAfterMs ?? defaultStaleAfterMs, station.Sparkplug))
             .ToArray();
         return new RegisteredStation(station, SignatureOf(station), bindings, templateId, value, discovered);
     }
@@ -320,7 +353,7 @@ internal sealed class StationRegistry(int defaultStaleAfterMs)
     private void AddRoutes(RegisteredStation station)
     {
         var routes = new Dictionary<string, VariableBinding[]>(Volatile.Read(ref _routes), StringComparer.Ordinal);
-        foreach (var group in station.Bindings.GroupBy(b => b.Definition.Topic, StringComparer.Ordinal))
+        foreach (var group in station.Bindings.Where(b => b.Sparkplug is null).GroupBy(b => b.Topic, StringComparer.Ordinal))
             routes[group.Key] = routes.TryGetValue(group.Key, out var old) ? [.. old, .. group] : group.ToArray();
         Volatile.Write(ref _routes, routes);
     }
@@ -330,8 +363,19 @@ internal sealed class StationRegistry(int defaultStaleAfterMs)
     {
         var routes = _stations.Values
             .SelectMany(s => s.Bindings)
-            .GroupBy(b => b.Definition.Topic, StringComparer.Ordinal)
+            .Where(b => b.Sparkplug is null)
+            .GroupBy(b => b.Topic, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.Ordinal);
+
+        var sparkplugBindings = _stations.Values.SelectMany(s => s.Bindings).Where(b => b.Sparkplug is not null).ToList();
+        var sparkplug = sparkplugBindings
+            .GroupBy(b => SparkplugTopic.Key(b.Sparkplug!.GroupId, b.Sparkplug.EdgeNodeId, b.Sparkplug.DeviceId), StringComparer.Ordinal)
+            .ToDictionary(
+                g => g.Key,
+                g => (IReadOnlyDictionary<string, VariableBinding[]>)g
+                    .GroupBy(b => b.Definition.Metric!, StringComparer.Ordinal)
+                    .ToDictionary(m => m.Key, m => m.ToArray(), StringComparer.Ordinal),
+                StringComparer.Ordinal);
 
         var discovery = new Dictionary<string, List<(RegisteredTemplate, int)>>(StringComparer.Ordinal);
         foreach (var template in _templates.Values)
@@ -344,6 +388,12 @@ internal sealed class StationRegistry(int defaultStaleAfterMs)
         }
 
         var subscriptions = new HashSet<string>(discovery.Keys, StringComparer.Ordinal);
+        foreach (var binding in sparkplugBindings)
+        {
+            // The edge node's own messages are always needed: its BIRTH resets the sequence, its DEATH takes its devices offline.
+            subscriptions.Add(SparkplugTopic.FilterFor(new SparkplugSource { GroupId = binding.Sparkplug!.GroupId, EdgeNodeId = binding.Sparkplug.EdgeNodeId }));
+            subscriptions.Add(binding.Topic);
+        }
         foreach (var topic in routes.Keys)
         {
             if (!IsCovered(topic, discovery))
@@ -351,6 +401,7 @@ internal sealed class StationRegistry(int defaultStaleAfterMs)
         }
 
         Volatile.Write(ref _routes, routes);
+        Volatile.Write(ref _sparkplug, sparkplug);
         Volatile.Write(ref _discovery, discovery.ToDictionary(p => p.Key, p => p.Value.ToArray(), StringComparer.Ordinal));
 
         var before = _subscriptions;
