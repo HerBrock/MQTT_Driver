@@ -1,6 +1,6 @@
 # MQTT Driver
 
-**Version:** 0.5.5  
+**Version:** 1.0.0  
 **Description:** C# client library that reads live data from MQTT brokers for other applications.
 
 MQTT Driver connects to an MQTT broker, listens to the topics of the stations an application asks for, and returns each value with its timestamp and quality. It only listens: it never publishes, except an optional Sparkplug B Rebirth request that the application must turn on. It follows the shape of [OPCUA_Driver](https://github.com/HerBrock/OPCUA_Driver), so an application can use both drivers in the same way.
@@ -17,7 +17,7 @@ MQTT Driver connects to an MQTT broker, listens to the topics of the stations an
 - TCP or WebSocket (ws/wss). TLS 1.2+ with strict certificate checks. User/password with the password in an environment variable or encrypted with Windows DPAPI, JWT tokens renewed before they expire, Azure SAS tokens signed by the driver, MQTT 5 enhanced authentication (Azure Event Grid OAUTH2-JWT), and client certificates (mutual TLS, AWS IoT) from PFX/PEM files or the Windows certificate store. Secrets can come from environment variables, DPAPI or the application itself.
 - MQTT 5.0 and 3.1.1. Windows and Linux (.NET 10), built and tested on both with GitHub Actions.
 
-The [roadmap](docs/DESIGN.md#roadmap-to-10) leads to 1.0 with every connection type and Sparkplug B.
+Version 1.0 completes the [roadmap](docs/DESIGN.md#roadmap-to-10): every connection type, Sparkplug B, a load test with 30,000 variables ([results](docs/LOAD_TEST.md)) and a NuGet package (`dotnet add package MqttDriver`).
 
 ## Usage
 
