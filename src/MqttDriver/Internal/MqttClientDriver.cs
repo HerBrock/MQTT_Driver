@@ -612,6 +612,15 @@ internal sealed class MqttClientDriver : IMqttDriver
                     _logger.LogInformation("Token valid until {Expiry:yyyy-MM-dd HH:mm:ss} UTC", expiry);
                 return expiry;
 
+            case AuthenticationType.AzureSas:
+                var sas = auth.Sas!;
+                var key = await _secrets.ResolveAsync(sas.Key!, "authentication.sas.key", ct);
+                // Whole seconds: the token carries its expiry in Unix seconds.
+                var expires = DateTime.UnixEpoch.AddSeconds(Math.Floor((DateTime.UtcNow.AddSeconds(sas.ValiditySeconds) - DateTime.UnixEpoch).TotalSeconds));
+                _credentials.Set(auth.UserName, AzureSasToken.Create(sas.ResourceUri, key, sas.KeyName, expires));
+                _logger.LogInformation("SAS token for {Resource} valid until {Expiry:yyyy-MM-dd HH:mm:ss} UTC", sas.ResourceUri, expires);
+                return expires;
+
             default:
                 return null;
         }
@@ -625,12 +634,7 @@ internal sealed class MqttClientDriver : IMqttDriver
         if (expiry is null || before <= 0)
             return;
 
-        // Renew "before" seconds ahead, but never sooner than in one second, and at most halfway through a short token.
-        var remaining = expiry.Value - DateTime.UtcNow;
-        var lead = TimeSpan.FromSeconds(Math.Min(before, remaining.TotalSeconds / 2));
-        var delay = remaining - lead;
-        if (delay < TimeSpan.FromSeconds(1))
-            delay = TimeSpan.FromSeconds(1);
+        var delay = RenewalDelay(expiry.Value, DateTime.UtcNow, before);
 
         CancellationToken token;
         lock (_renewLock)
@@ -642,6 +646,18 @@ internal sealed class MqttClientDriver : IMqttDriver
         }
         _logger.LogDebug("Token renewal in {Seconds:0} s", delay.TotalSeconds);
         _ = Task.Run(() => RenewAfterAsync(delay, token), CancellationToken.None);
+    }
+
+    /// <summary>
+    /// When to renew: <paramref name="beforeSeconds"/> ahead of the expiry, but for a short token at most halfway
+    /// through its remaining life (so it is not renewed in a tight loop), and never sooner than in one second.
+    /// </summary>
+    internal static TimeSpan RenewalDelay(DateTime expiryUtc, DateTime nowUtc, int beforeSeconds)
+    {
+        var remaining = expiryUtc - nowUtc;
+        var lead = TimeSpan.FromSeconds(Math.Min(beforeSeconds, remaining.TotalSeconds / 2));
+        var delay = remaining - lead;
+        return delay < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : delay;
     }
 
     private void StopRenewal()

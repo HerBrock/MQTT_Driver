@@ -42,6 +42,9 @@ public class ConfigLoaderTests
 
         var jwt = ConfigLoader.LoadDriverConfig(ExamplesPath("config-jwt.json"));
         Assert.Equal(AuthenticationType.Jwt, jwt.Authentication.Type);
+
+        var sas = ConfigLoader.LoadDriverConfig(ExamplesPath("config-azure-iot-hub.json"));
+        Assert.Equal(AuthenticationType.AzureSas, sas.Authentication.Type);
     }
 
     [Fact]

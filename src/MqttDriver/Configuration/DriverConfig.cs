@@ -173,11 +173,34 @@ public sealed class AuthenticationOptions
     /// <summary>Type Jwt: which CONNECT field carries the token. Most brokers expect it as the password.</summary>
     public TokenLocation TokenIn { get; set; } = TokenLocation.Password;
 
+    /// <summary>Type AzureSas: how to build the Shared Access Signature token.</summary>
+    public AzureSasOptions? Sas { get; set; }
+
     /// <summary>
-    /// Type Jwt: when the token has an expiry (<c>exp</c> claim), reconnect with a new token this many seconds
-    /// before it expires, so the broker never closes the connection for an expired token. 0 turns it off.
+    /// Types Jwt and AzureSas: reconnect with a new token this many seconds before the current one expires
+    /// (JWT: its <c>exp</c> claim; SAS: its validity), so the broker never closes the connection for an expired token.
+    /// 0 turns it off.
     /// </summary>
     public int RenewBeforeExpirySeconds { get; set; } = 60;
+}
+
+/// <summary>
+/// An Azure Shared Access Signature (SAS) token, which the driver signs itself with a shared key, as Azure IoT Hub
+/// expects: <c>SharedAccessSignature sr=...&amp;sig=...&amp;se=...</c>, sent as the password.
+/// </summary>
+public sealed class AzureSasOptions
+{
+    /// <summary>The resource the token grants access to, for example <c>contoso.azure-devices.net/devices/plant-driver</c>.</summary>
+    public string ResourceUri { get; set; } = "";
+
+    /// <summary>The shared access key (Base64), from a secret source. Never written as plain text.</summary>
+    public SecretReference? Key { get; set; }
+
+    /// <summary>Optional. The name of the shared access policy the key belongs to (the token's <c>skn</c>). Empty for a device key.</summary>
+    public string? KeyName { get; set; }
+
+    /// <summary>How long each token is valid. A new one is made at every connection and before it expires.</summary>
+    public int ValiditySeconds { get; set; } = 3600;
 }
 
 public enum AuthenticationType
@@ -189,7 +212,10 @@ public enum AuthenticationType
     UserName,
 
     /// <summary>A JSON Web Token (JWT) obtained elsewhere, sent as the password (or user name), renewed before it expires.</summary>
-    Jwt
+    Jwt,
+
+    /// <summary>An Azure Shared Access Signature token, signed by the driver with a shared key (Azure IoT Hub).</summary>
+    AzureSas
 }
 
 public enum TokenLocation
