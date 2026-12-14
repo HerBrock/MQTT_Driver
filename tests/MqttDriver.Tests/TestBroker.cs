@@ -15,18 +15,36 @@ internal sealed class TestBroker : IAsyncDisposable
 {
     private MqttServer _server;
     private readonly HashSet<string> _forbidden = new(StringComparer.Ordinal);
+    private readonly TestCertificates? _tls;
+    private readonly bool _requireClientCertificate;
 
     public int Port { get; }
 
-    private TestBroker(int port)
+    /// <summary>Client certificates the broker saw during TLS handshakes (subjects).</summary>
+    public List<string> ClientCertificateSubjects { get; } = [];
+
+    private TestBroker(int port, TestCertificates? tls = null, bool requireClientCertificate = false)
     {
         Port = port;
+        _tls = tls;
+        _requireClientCertificate = requireClientCertificate;
         _server = CreateServer();
     }
 
     public static async Task<TestBroker> StartAsync()
     {
         var broker = new TestBroker(FreePort());
+        await broker._server.StartAsync();
+        return broker;
+    }
+
+    /// <summary>
+    /// A broker that only accepts TLS, with a certificate signed by the test CA. With
+    /// <paramref name="requireClientCertificate"/>, it also requires a client certificate signed by that CA (mutual TLS).
+    /// </summary>
+    public static async Task<TestBroker> StartTlsAsync(TestCertificates certificates, bool requireClientCertificate = false)
+    {
+        var broker = new TestBroker(FreePort(), certificates, requireClientCertificate);
         await broker._server.StartAsync();
         return broker;
     }
@@ -86,12 +104,33 @@ internal sealed class TestBroker : IAsyncDisposable
     private MqttServer CreateServer()
     {
         var factory = new MqttServerFactory();
-        var options = factory.CreateServerOptionsBuilder()
-            .WithDefaultEndpoint()
-            .WithDefaultEndpointBoundIPAddress(IPAddress.Loopback)
-            .WithDefaultEndpointBoundIPV6Address(IPAddress.None) // IPv4 only: some CI machines have no IPv6
-            .WithDefaultEndpointPort(Port)
-            .Build();
+        var builder = factory.CreateServerOptionsBuilder();
+        if (_tls is null)
+        {
+            builder
+                .WithDefaultEndpoint()
+                .WithDefaultEndpointBoundIPAddress(IPAddress.Loopback)
+                .WithDefaultEndpointBoundIPV6Address(IPAddress.None) // IPv4 only: some CI machines have no IPv6
+                .WithDefaultEndpointPort(Port);
+        }
+        else
+        {
+            builder
+                .WithoutDefaultEndpoint()
+                .WithEncryptedEndpoint()
+                .WithEncryptedEndpointBoundIPAddress(IPAddress.Loopback)
+                .WithEncryptedEndpointBoundIPV6Address(IPAddress.None)
+                .WithEncryptedEndpointPort(Port)
+                .WithEncryptionCertificate(_tls.Server)
+                .WithEncryptionSslProtocol(System.Security.Authentication.SslProtocols.Tls12 | System.Security.Authentication.SslProtocols.Tls13)
+                .WithClientCertificate((_, certificate, _, _) =>
+                {
+                    if (certificate is not null)
+                        lock (ClientCertificateSubjects) ClientCertificateSubjects.Add(certificate.Subject);
+                    return certificate is null ? !_requireClientCertificate : _tls.IssuedByCa(certificate);
+                }, _requireClientCertificate);
+        }
+        var options = builder.Build();
         var server = factory.CreateMqttServer(options);
 
         server.InterceptingSubscriptionAsync += e =>

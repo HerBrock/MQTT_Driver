@@ -30,6 +30,7 @@ internal sealed class MqttClientDriver : IMqttDriver
 
     private DriverState _state = DriverState.Disconnected;
     private MqttClientOptions? _options;
+    private X509Certificate2? _clientCertificate;
     private volatile bool _stopping;
 
     // Only one browse at a time; _explorer is set while it listens.
@@ -283,6 +284,7 @@ internal sealed class MqttClientDriver : IMqttDriver
         _client.ApplicationMessageReceivedAsync -= OnMessageReceived;
         _client.DisconnectedAsync -= OnDisconnected;
         _client.Dispose();
+        _clientCertificate?.Dispose();
         _connectionLock.Dispose();
         _subscriptionLock.Dispose();
         _browseLock.Dispose();
@@ -538,7 +540,17 @@ internal sealed class MqttClientDriver : IMqttDriver
         if (_config.Tls.Enabled && !string.IsNullOrWhiteSpace(_config.Tls.CaCertificatePath))
             ca = X509CertificateLoader.LoadCertificateFromFile(_config.Tls.CaCertificatePath);
 
-        return ClientOptionsFactory.Build(_config, _clientId, password, ca);
+        if (_config.Tls.Enabled && _config.Tls.ClientCertificate is { } clientCertificate)
+        {
+            _clientCertificate = ClientCertificateLoader.Load(clientCertificate);
+            // Subject and expiry help when the broker refuses the certificate; never the key.
+            _logger.LogInformation("Client certificate {Subject}, valid until {NotAfter:yyyy-MM-dd}",
+                _clientCertificate.Subject, _clientCertificate.NotAfter);
+            if (_clientCertificate.NotAfter < DateTime.Now)
+                _logger.LogWarning("The client certificate expired on {NotAfter:yyyy-MM-dd}; the broker will refuse it", _clientCertificate.NotAfter);
+        }
+
+        return ClientOptionsFactory.Build(_config, _clientId, password, ca, _clientCertificate);
     }
 
     private void WarnAboutWeakSecurity()

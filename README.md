@@ -1,6 +1,6 @@
 # MQTT Driver
 
-**Version:** 0.2.1  
+**Version:** 0.3.0  
 **Description:** C# client library that reads live data from MQTT brokers for other applications.
 
 MQTT Driver connects to an MQTT broker, listens to the topics of the stations an application asks for, and returns each value with its timestamp and quality. It never publishes: it only listens. It follows the shape of [OPCUA_Driver](https://github.com/HerBrock/OPCUA_Driver), so an application can use both drivers in the same way.
@@ -13,7 +13,7 @@ MQTT Driver connects to an MQTT broker, listens to the topics of the stations an
 - Station templates: the variables shared by many stations are written once with a `{station}` placeholder. Stations come from an explicit list or are discovered from the broker with include/exclude filters and a station limit, using one wildcard subscription per variable instead of one per topic.
 - Explorer (`BrowseAsync`) that lists the topics under a root with sample payloads and JSON paths, with limits so it never runs forever on a large broker, and proposes station templates from what it found.
 - Only listens: never publishes. Automatic reconnection with growing waits.
-- TLS 1.2+ with strict certificate checks, user/password with the password in an environment variable or encrypted with Windows DPAPI.
+- TCP or WebSocket (ws/wss). TLS 1.2+ with strict certificate checks. User/password with the password in an environment variable or encrypted with Windows DPAPI, and client certificates (mutual TLS, AWS IoT) from PFX/PEM files or the Windows certificate store.
 - MQTT 5.0 and 3.1.1. Windows and Linux (.NET 10), built and tested on both with GitHub Actions.
 
 The [roadmap](docs/DESIGN.md#roadmap-to-10) leads to 1.0 with every connection type and Sparkplug B.
@@ -85,7 +85,15 @@ MQTT_Driver/
 dotnet test
 ```
 
-The tests start their own MQTT broker, so no external server is needed. Work is done on `develop` through pull requests; `main` holds released versions. Each pull request raises the third digit of the version.
+The tests start their own MQTT brokers (TCP, TLS and WebSocket), so no external server is needed. With the test server running, the integration tests can also run against it:
+
+```bash
+MQTT_DRIVER_INTEGRATION_BROKER=localhost:1883 dotnet test --filter Category=Integration
+```
+
+(On Windows PowerShell: `$env:MQTT_DRIVER_INTEGRATION_BROKER="localhost:1883"; dotnet test --filter Category=Integration`.)
+
+ Work is done on `develop` through pull requests; `main` holds released versions. Each pull request raises the third digit of the version.
 
 ## Documentation
 
