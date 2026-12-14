@@ -35,3 +35,14 @@ jobs:
 
       - name: Load test (short)
         run: dotnet run --no-build --configuration Release --project tests/MqttDriver.LoadTest -- --stations 30 --variables 100 --rate 1000 --seconds 3 --burst 5000
+
+      - name: Pack the NuGet package
+        if: matrix.os == 'ubuntu-latest'
+        run: dotnet pack src/MqttDriver --no-build --configuration Release --output artifacts
+
+      - name: Keep the package as an artifact
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: nuget-package
+          path: artifacts/*

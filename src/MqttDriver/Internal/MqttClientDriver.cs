@@ -501,6 +501,10 @@ internal sealed class MqttClientDriver : IMqttDriver
         // and a loss in the middle of ConnectAsync makes ConnectAsync itself fail.
         if (!e.ClientWasConnected || _stopping || _renewing || _state == DriverState.Connecting)
             return Task.CompletedTask;
+        // The close of an earlier connection can be reported late, after a token renewal has already
+        // connected again: the connection is fine, so there is nothing to recover.
+        if (_client.IsConnected)
+            return Task.CompletedTask;
         StopRenewal();
 
         lock (_reconnectLock)
