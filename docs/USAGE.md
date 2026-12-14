@@ -10,14 +10,15 @@ How to add the driver to an application, configure it and use it. For the reason
 4. [API reference](#4-api-reference)
 5. [Configuration JSON](#5-configuration-json)
 6. [Station JSON](#6-station-json)
-7. [Reading data](#7-reading-data)
-8. [Exploring the broker](#8-exploring-the-broker)
-9. [Security](#9-security)
-10. [Connection states and reconnection](#10-connection-states-and-reconnection)
-11. [Quality and status](#11-quality-and-status)
-12. [Logging](#12-logging)
-13. [The sample program](#13-the-sample-program)
-14. [Troubleshooting](#14-troubleshooting)
+7. [Station templates](#7-station-templates)
+8. [Reading data](#8-reading-data)
+9. [Exploring the broker](#9-exploring-the-broker)
+10. [Security](#10-security)
+11. [Connection states and reconnection](#11-connection-states-and-reconnection)
+12. [Quality and status](#12-quality-and-status)
+13. [Logging](#13-logging)
+14. [The sample program](#14-the-sample-program)
+15. [Troubleshooting](#15-troubleshooting)
 
 ## 1. How it works
 
@@ -74,7 +75,9 @@ foreach (var v in result.Values)
 | --- | --- |
 | `LoadDriverConfig(path)` / `ParseDriverConfig(json)` | Reads a configuration from a file or a string. |
 | `LoadStation(path)` / `ParseStation(json)` | Reads a station from a file or a string. |
-| `Validate(DriverConfig)` / `Validate(StationDefinition)` | Checks objects built in code. |
+| `LoadTemplate(path)` / `ParseTemplate(json)` | Reads a station template from a file or a string (see [section 7](#7-station-templates)). |
+| `ToJson(template)` / `ToJson(station)` | Writes a template or station as JSON in the same format, for example to save a template the explorer proposed. |
+| `Validate(DriverConfig)` / `Validate(StationDefinition)` / `Validate(TemplateDefinition)` | Checks objects built in code. |
 | `IsValidTopic(topic, out error)` | True if a topic can be used in a station (no wildcards, not empty). |
 
 All of them throw `DriverConfigException`, whose `Errors` lists **every** problem found, not just the first.
@@ -83,17 +86,23 @@ All of them throw `DriverConfigException`, whose `Errors` lists **every** proble
 
 | Member | Description |
 | --- | --- |
-| `State`, `StateChanged` | Connection state and its changes (see [section 10](#10-connection-states-and-reconnection)). |
+| `State`, `StateChanged` | Connection state and its changes (see [section 11](#11-connection-states-and-reconnection)). |
 | `ConnectAsync()` | Connects and subscribes to the topics of every registered station. Throws if the first connection fails. |
 | `DisconnectAsync()` | Closes the connection. The cached values are kept. |
 | `AddStationAsync(station)` | Registers a station and subscribes to its topics. The same id again replaces the old definition. |
 | `RemoveStationAsync(stationId)` | Forgets a station and unsubscribes from the topics no other station uses. |
-| `Stations` | Ids of the registered stations. |
+| `Stations` | Ids of the registered stations, including those created by templates. |
+| `GetStation(stationId)` | Definition of a registered station (for example one a template created), or null. |
 | `ReadStationAsync(station)` | Latest value of every variable of the station, from memory. Registers the station if needed. |
+| `ReadStationAsync(stationId)` | The same for a station already registered, by its id. Throws `KeyNotFoundException` if there is none. |
+| `AddTemplateAsync(template)` | Registers a template: creates its listed stations and, with discovery on, finds the rest (see [section 7](#7-station-templates)). The same id again replaces the template and all its stations. |
+| `RemoveTemplateAsync(templateId)` | Forgets a template and every station it created. |
+| `Templates` | Ids of the registered templates. |
+| `StationDiscovered` | Raised when discovery creates a station, before that station's first `ValueChanged`. |
 | `ValueChanged` | Raised for every new value of a registered variable. |
-| `BrowseAsync(rootTopic)` | Explores the topics under a root (see [section 8](#8-exploring-the-broker)). |
+| `BrowseAsync(rootTopic)` | Explores the topics under a root and proposes templates (see [section 9](#9-exploring-the-broker)). |
 
-`ValueChanged` runs on the driver's receive thread: keep the handler short (for example, put the value in a queue). If a handler throws, the error is logged and the driver goes on.
+`ValueChanged` and `StationDiscovered` run on the driver's receive thread: keep the handler short (for example, put the value in a queue). If a handler throws, the error is logged and the driver goes on.
 
 ### Returned types
 
@@ -105,7 +114,7 @@ All of them throw `DriverConfigException`, whose `Errors` lists **every** proble
 | `SourceTimestamp` | Time taken from the payload, if the station says where it is (`timestampPath`). |
 | `ReceivedTimestamp` | Time the message arrived at the driver (UTC). |
 | `Quality` | `Good`, `Uncertain` or `Bad`. |
-| `Status` | The reason, from `VariableStatus` (see [section 11](#11-quality-and-status)). |
+| `Status` | The reason, from `VariableStatus` (see [section 12](#12-quality-and-status)). |
 | `Error` | Readable detail when Bad, for example the text that could not be converted. |
 
 `StationReadResult`: `StationId`, `ReadAtUtc`, `Values`.
@@ -116,6 +125,7 @@ All of them throw `DriverConfigException`, whose `Errors` lists **every** proble
 | --- | --- |
 | `DriverConfigException` | A configuration or station is not valid, or a secret cannot be read. `Errors` lists every problem. |
 | `DriverNotConnectedException` | `ReadStationAsync` or `BrowseAsync` while disconnected. `State` says why. |
+| `KeyNotFoundException` | `ReadStationAsync(stationId)` with an id that is not registered. |
 | `ArgumentException` | `BrowseAsync` with no usable root topic. |
 | `InvalidOperationException` | `BrowseAsync` when the broker refuses the subscription. |
 
@@ -133,7 +143,8 @@ One file per broker. Comments (`//`) and trailing commas are allowed. An unknown
   "timeouts": { "connectTimeoutMs": 10000, "keepAliveSeconds": 15 },
   "reconnect": { "enabled": true, "initialDelayMs": 2000, "maxDelayMs": 60000 },
   "subscription": { "qos": 1, "staleAfterMs": 60000 },
-  "explorer": { "defaultRootTopic": "plant/", "allowFullBrokerScan": false, "listenMs": 5000, "maxTopics": 5000, "maxMessages": 100000, "maxDepth": 16, "maxSamplePayloadBytes": 512 }
+  "explorer": { "defaultRootTopic": "plant/", "allowFullBrokerScan": false, "listenMs": 5000, "maxTopics": 5000, "maxMessages": 100000, "maxDepth": 16, "maxSamplePayloadBytes": 512,
+                "suggestTemplates": true, "minTemplateStations": 2, "maxSuggestedTemplates": 20 }
 }
 ```
 
@@ -153,7 +164,7 @@ The name the driver gives the broker. Brokers with access rules (ACL) often requ
 
 ### `tls`
 
-See [section 9](#9-security).
+See [section 10](#10-security).
 
 ### `authentication`
 
@@ -161,7 +172,7 @@ See [section 9](#9-security).
 | --- | --- |
 | `type` | `Anonymous` or `UserName`. |
 | `userName` | Required with `UserName`. |
-| `password` | Optional. Never a plain string: a reference to a secret (see [section 9](#9-security)). |
+| `password` | Optional. Never a plain string: a reference to a secret (see [section 10](#10-security)). |
 
 ### `timeouts`
 
@@ -198,6 +209,9 @@ These limits protect the broker and the application when exploring. **Every brow
 | `maxMessages` | `100000` | Stop after this many messages in total, whatever the topics. Protects against very busy topics. |
 | `maxDepth` | `16` | Levels below the root kept in the tree. Deeper topics are not added; their parent shows `HasDeeperTopics`. Browse again from that parent to see them. |
 | `maxSamplePayloadBytes` | `512` | Bytes of each payload kept as a sample. Longer samples are cut (`SampleTruncated`). JSON paths are still listed from the whole payload (up to 64 KB). |
+| `suggestTemplates` | `true` | Propose station templates from the browsed tree (see [Proposed templates](#proposed-templates)). It only reads what the browse received: no extra traffic. |
+| `minTemplateStations` | `2` | Stations with common variables a group needs to be proposed. 2 or more. Raise it to ignore small coincidences. |
+| `maxSuggestedTemplates` | `20` | Most templates proposed by one browse, best first. |
 
 ## 6. Station JSON
 
@@ -250,7 +264,77 @@ The explorer lists the paths of every value in a JSON payload, ready to copy.
 - `DateTime` accepts ISO 8601 text (`2026-12-14T10:00:00Z`, with or without offset) and Unix time in seconds or milliseconds. Results are UTC.
 - A JSON number read as `String` gives its text (`"12.75"`).
 
-## 7. Reading data
+## 7. Station templates
+
+A real plant has many stations with the **same variables**: only the station's name in the topic changes (`plant/st01/temperature`, `plant/st02/temperature`, ...). A template describes those variables once, with the placeholder `{station}` where the name goes, and the driver creates the stations from it. A template can create stations in two ways, which can be combined:
+
+- **Explicit list** (`stations`): the stations are created as soon as the template is registered.
+- **Discovery** (`discovery`): the driver listens to the broker and creates a station the first time it sees a new name.
+
+```json
+{
+  "schemaVersion": 1,
+  "templateId": "TextStation",
+  "description": "Station with plain-text topics",
+  "stationIdFormat": "TXT-{station}",
+  "staleAfterMs": 30000,
+  "variables": [
+    { "name": "Temperature", "topic": "plant/{station}/temperature", "dataType": "Double" },
+    { "name": "Pressure",    "topic": "plant/{station}/data",        "dataType": "Double", "jsonPath": "$.pressure" }
+  ],
+  "stations": [ "st01", "st02" ],
+  "discovery": { "enabled": true, "include": [ "st*" ], "exclude": [ "st9*" ], "maxStations": 200 }
+}
+```
+
+```csharp
+var template = ConfigLoader.LoadTemplate("templates/TextStation.json");
+driver.StationDiscovered += (_, e) => Console.WriteLine($"New station {e.Station.StationId}");
+await driver.AddTemplateAsync(template);   // before connecting, like stations
+await driver.ConnectAsync();
+
+foreach (var id in driver.Stations)
+{
+    var result = await driver.ReadStationAsync(id);
+    // ...
+}
+```
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `templateId` | required | Short identifier of the template. |
+| `description` | none | Copied to every station. |
+| `stationIdFormat` | `{station}` | How each station's id is built from its name in the topic. With `TXT-{station}`, topic `plant/st01/...` gives station `TXT-st01`. Must contain `{station}`. |
+| `staleAfterMs` | none | Same as in a station, for every station of the template. |
+| `variables` | required | Same fields as in a station. Each `topic` must contain `{station}` **exactly once, as a whole level** between two `/` (`plant/{station}/temperature` is valid; `plant/st-{station}/temperature` is not). No wildcards, and no other braces. |
+| `stations` | `[]` | Names to create stations for right away, for example `["st01", "st02"]`. Each one becomes one topic level, so it cannot contain `/`, `+` or `#`. |
+| `discovery.enabled` | `false` | Turns discovery on. |
+| `discovery.include` | `[]` (all) | Only names matching one of these patterns create a station. `*` is any text, `?` one character, and case matters (`st*` does not match `ST01`). |
+| `discovery.exclude` | `[]` | Names matching one of these patterns never create a station, even if included. |
+| `discovery.maxStations` | `1000` | Most stations discovery can create for this template (the explicit list does not count). When reached, a warning is logged once and new names are ignored. Protects the application from a broker with far more stations than expected. |
+
+A template must create something: a list, discovery, or both.
+
+### How discovery works
+
+For each different variable topic, the driver subscribes **once**, with `+` in place of `{station}`: `plant/+/temperature`, `plant/+/data`. A template of 200 variables is 200 subscriptions whether the plant has 10 stations or 1,000, instead of one subscription per topic (30,000 for 150 stations of 200 variables). This is much lighter for the broker and for the connection.
+
+When a message arrives on a topic no station uses yet, the driver takes the name from the `{station}` level, applies `include`, `exclude` and `maxStations`, and if it passes, creates the station, raises `StationDiscovered` and then stores the value. Retained topics are discovered right after connecting; stations that do not retain their topics are discovered the first time they publish.
+
+Things to know:
+
+- **The filters are applied by the driver, not by the broker.** The broker still sends the messages of excluded stations; the driver just ignores them. To reduce traffic, narrow the topics of the template, or use an explicit list without discovery.
+- **Discovery only sees what the topic pattern matches.** A station that publishes its variables on other topics needs its own template or station.
+- An exact topic that a discovery subscription already covers (for example a station registered directly on `plant/manual/temperature`) is not subscribed a second time, so each message arrives once.
+- **Removing a discovered station** with `RemoveStationAsync` stops discovery from creating it again, until the template is registered again.
+- If a station with the same id already exists (registered directly, from the list, or by another template), discovery leaves it as it is.
+- The discovered stations are kept in memory only. After a reconnection the driver subscribes again and keeps them; after a restart of the application, discovery finds them again from the broker.
+
+### Without discovery
+
+With only an explicit list, the driver subscribes to the exact topics of every station, as if each station had been registered with `AddStationAsync`. Use it when the stations are known and few, or when the broker's access rules do not allow wildcard subscriptions.
+
+## 8. Reading data
 
 Register the stations **before** `ConnectAsync` when possible: retained topics then deliver their last value right after connecting. A station can also be registered later, or simply read: `ReadStationAsync` registers an unknown station on the spot and returns `BadNoData` for its variables until their first message arrives (milliseconds for retained topics).
 
@@ -258,7 +342,7 @@ A topic that is **not retained** has no value until a device publishes again. Fo
 
 `ReadStationAsync` costs nothing on the network: call it as often as needed. To react to each change instead, use `ValueChanged`.
 
-## 8. Exploring the broker
+## 9. Exploring the broker
 
 `BrowseAsync(rootTopic)` subscribes for a while to everything under the root, builds the tree of topics found and unsubscribes. It does not change the registered stations or their values. Only one browse runs at a time.
 
@@ -273,9 +357,39 @@ Each `TopicNode` gives: `Name` (this level), `Topic` (full topic, ready for a st
 
 Root rules: `"plant/"` and `"plant"` are the same; no wildcards; `null` uses `explorer.defaultRootTopic`; `""` is the whole broker and needs `explorer.allowFullBrokerScan`.
 
+### Proposed templates
+
+After a browse, `SuggestedTemplates` lists templates the explorer proposes (see [section 7](#7-station-templates)). For every level of the tree, it groups the topics by what comes before that level; the values at that level are candidate stations, and what comes after is a candidate variable. A group of at least `minTemplateStations` stations that share variables becomes a proposal:
+
+```
+plant/st01/temp   plant/st01/data {"p":1.2,"ts":"..."}
+plant/st02/temp   plant/st02/data {"p":1.1,"ts":"..."}
+        ↓
+template "plant": plant/{station}/temp (Double), plant/{station}/data $.p (Double, time from $.ts); stations st01, st02
+```
+
+Each `TemplateSuggestion` gives:
+
+| Field | Meaning |
+| --- | --- |
+| `Template` | A valid template, ready for `AddTemplateAsync`. Its `stations` list holds the stations found; discovery is off, so turn it on (with filters) if new stations must be found later. |
+| `StationValues` | The values of `{station}` found. |
+| `TopicsCovered` | How many browsed topics the template reads. |
+| `IncompleteStations` | Stations that lack some of the variables. A variable is included when at least half of the stations have it; the others return it as `BadNoData`. |
+
+How the variables are built:
+
+- One variable per topic for plain payloads, named after the rest of the topic (`temp`, `motor.rpm`). Type: `Int64` for whole numbers, `Double` for decimals, `Boolean` for `true`/`false`, `String` for text.
+- One variable per value for JSON payloads, named `<topic>.<path>` (`data.pressure`), with its type guessed from the last message. A field named `ts`, `timestamp`, `time`, `datetime` or `date` holding a date or a number is used as `timestampPath` instead of becoming a variable.
+- Binary payloads (for example Sparkplug B) are not proposed yet.
+
+**A proposal is a starting point, not a decision.** It is guessed from one browse: check the names, the types (a decimal value that happened to be `20` in the browse is proposed as `Int64`) and the variables of stations that did not publish during the browse. To keep it, write it as JSON with `ConfigLoader.ToJson(template)`, edit it, and load it later with `ConfigLoader.LoadTemplate`. The sample program prints every proposal as JSON.
+
+A group is not proposed when a better proposal already reads almost all its topics, or when its "stations" are really different variables of one station (for example `plant/st01/temperature` and `plant/st01/running`: different kinds of value at the last level).
+
 While a browse runs, a topic that is both browsed and registered in a station may be delivered twice by some brokers. The value is the same, but `ValueChanged` can fire twice for it.
 
-## 9. Security
+## 10. Security
 
 ### TLS
 
@@ -310,7 +424,7 @@ The secret is read only when connecting, never logged and never written to disk.
 
 It never publishes, never stores anything on disk, and logs payloads only at `Debug` level.
 
-## 10. Connection states and reconnection
+## 11. Connection states and reconnection
 
 ```mermaid
 stateDiagram-v2
@@ -329,7 +443,7 @@ stateDiagram-v2
 - While `Disconnected`, `ReadStationAsync` and `BrowseAsync` throw `DriverNotConnectedException`.
 - Each connection starts a clean session: the broker keeps nothing for the driver. Messages published while the driver was away are lost, except the retained ones, which arrive again.
 
-## 11. Quality and status
+## 12. Quality and status
 
 | Status | Quality | Meaning |
 | --- | --- | --- |
@@ -344,7 +458,7 @@ stateDiagram-v2
 
 "Recent" is measured from the time the message **arrived**, not from the time inside the payload, so a device with a wrong clock does not make its values look old.
 
-## 12. Logging
+## 13. Logging
 
 Pass an `ILoggerFactory` to `MqttDriverFactory.Create`; the application decides where messages go. Without one, nothing is logged.
 
@@ -354,7 +468,7 @@ Pass an `ILoggerFactory` to `MqttDriverFactory.Create`; the application decides 
 | Warning | Connection lost, failed reconnection, refused subscription, insecure settings. |
 | Debug | Every message with its payload, and every conversion problem. **Payloads may contain sensitive data: do not enable Debug in production unless needed.** |
 
-## 13. The sample program
+## 14. The sample program
 
 `samples/MqttDriver.Sample` uses the driver like an application would. With the test server running on the same PC:
 
@@ -362,14 +476,17 @@ Pass an `ILoggerFactory` to `MqttDriverFactory.Create`; the application decides 
 # Read three stations twice; new values are shown as they arrive
 dotnet run --project samples/MqttDriver.Sample -- read examples/config.json examples/stations/EST01.json examples/stations/EST02.json examples/stations/EST03.json --reads 2
 
-# Print the topic tree under planta/
+# Read the stations of a template (the listed one plus those discovery finds)
+dotnet run --project samples/MqttDriver.Sample -- read examples/config.json examples/templates/TextStation.json --reads 2
+
+# Print the topic tree under plant/, and the proposed templates as JSON
 dotnet run --project samples/MqttDriver.Sample -- browse examples/config.json
 
 # Encrypt a password with DPAPI (Windows)
 dotnet run --project samples/MqttDriver.Sample -- protect
 ```
 
-## 14. Troubleshooting
+## 15. Troubleshooting
 
 | Symptom | Likely cause |
 | --- | --- |
@@ -381,3 +498,6 @@ dotnet run --project samples/MqttDriver.Sample -- protect
 | TLS fails with a certificate error | The broker certificate is not trusted (set `caCertificatePath`) or its name does not match `broker.host`. |
 | A Dpapi password cannot be decrypted | It was created on another PC or by another Windows user. Create it again where the driver runs, or use `LocalMachine`. |
 | A browse stops with `MaxTopicsReached` | The root is too wide for the limit. Browse a narrower root. |
+| A browse proposes no template | The stations have different topics, fewer than `minTemplateStations` share variables, or the stations did not publish during the browse (raise `listenMs`). |
+| Discovery creates no station | Discovery is off, the topic pattern does not match the real topics, `include`/`exclude` leave the names out, or the stations have not published yet (topics not retained). Browse the root to compare. |
+| "reached discovery.maxStations" in the log | The broker has more stations than `maxStations`. Raise it, or narrow `include`. |

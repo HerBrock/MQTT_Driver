@@ -74,3 +74,16 @@ public sealed class ValueChangedEventArgs(string stationId, VariableValue value)
     public string StationId { get; } = stationId;
     public VariableValue Value { get; } = value;
 }
+
+/// <summary>A template's discovery found a new station.</summary>
+public sealed class StationDiscoveredEventArgs(string templateId, string stationValue, StationDefinition station) : EventArgs
+{
+    /// <summary>The template that found it.</summary>
+    public string TemplateId { get; } = templateId;
+
+    /// <summary>The value of <c>{station}</c> in the topic, for example <c>st01</c>.</summary>
+    public string StationValue { get; } = stationValue;
+
+    /// <summary>The station created, already registered: read it with its <see cref="StationDefinition.StationId"/>.</summary>
+    public StationDefinition Station { get; } = station;
+}

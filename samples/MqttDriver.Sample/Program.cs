@@ -1,10 +1,13 @@
 // Small console program that uses the driver the same way a real application would.
 //
-// Read mode: registers one or more stations and reads them a few times. New values are also shown as they arrive.
-//   dotnet run --project samples/MqttDriver.Sample -- read <config.json> <station.json> [more stations...] [--reads 5] [--interval 2000]
+// Read mode: registers stations and templates (any mix of files) and reads every station a few times.
+// New values, and stations found by template discovery, are also shown as they arrive.
+//   dotnet run --project samples/MqttDriver.Sample -- read <config.json> <station or template.json> [more...] [--reads 5] [--interval 2000]
 //   dotnet run --project samples/MqttDriver.Sample -- read examples/config.json examples/stations/EST01.json examples/stations/EST02.json
+//   dotnet run --project samples/MqttDriver.Sample -- read examples/config.json examples/templates/TextStation.json
 //
-// Browse mode: prints the topic tree under a root topic (or under explorer.defaultRootTopic).
+// Browse mode: prints the topic tree under a root topic (or under explorer.defaultRootTopic),
+// and the templates the explorer proposes, as JSON ready to save in a file.
 //   dotnet run --project samples/MqttDriver.Sample -- browse <config.json> [rootTopic]
 //   dotnet run --project samples/MqttDriver.Sample -- browse examples/config.json
 //
@@ -18,7 +21,7 @@ using MqttDriver.Configuration;
 if (args.Length < 1)
 {
     Console.WriteLine("Usage:");
-    Console.WriteLine("  read    <config.json> <station.json> [more stations...] [--reads 5] [--interval 2000]");
+    Console.WriteLine("  read    <config.json> <station or template.json> [more...] [--reads 5] [--interval 2000]");
     Console.WriteLine("  browse  <config.json> [rootTopic]");
     Console.WriteLine("  protect                (Windows: encrypt a password with DPAPI)");
     return 1;
@@ -75,18 +78,25 @@ catch (Exception ex)
 
 static async Task ReadAsync(IMqttDriver driver, string[] args)
 {
-    var stationFiles = args.TakeWhile(a => !a.StartsWith("--")).ToList();
-    if (stationFiles.Count == 0)
-        throw new ArgumentException("Read mode needs at least one station JSON file.");
+    var files = args.TakeWhile(a => !a.StartsWith("--")).ToList();
+    if (files.Count == 0)
+        throw new ArgumentException("Read mode needs at least one station or template JSON file.");
     var reads = Option(args, "--reads", 5);
     var intervalMs = Option(args, "--interval", 2000);
 
-    // Register the stations before connecting, so the retained values arrive right after connecting.
-    var stations = stationFiles.Select(ConfigLoader.LoadStation).ToList();
-    foreach (var station in stations)
-        await driver.AddStationAsync(station);
+    // Register stations and templates before connecting, so the retained values arrive right after connecting.
+    // A file with "templateId" is a template; any other is a station.
+    foreach (var file in files)
+    {
+        if (IsTemplate(file))
+            await driver.AddTemplateAsync(ConfigLoader.LoadTemplate(file));
+        else
+            await driver.AddStationAsync(ConfigLoader.LoadStation(file));
+    }
 
-    // Values as they arrive (the push side of MQTT).
+    // Stations found by discovery, and values as they arrive (the push side of MQTT).
+    driver.StationDiscovered += (_, e) =>
+        Console.WriteLine($"  [discovered] {e.Station.StationId} (template {e.TemplateId}, {e.Station.Variables.Count} variables)");
     driver.ValueChanged += (_, e) =>
         Console.WriteLine($"  [new] {e.StationId}.{e.Value.Name} = {e.Value.Value} ({e.Value.Status})");
 
@@ -96,17 +106,17 @@ static async Task ReadAsync(IMqttDriver driver, string[] args)
     for (var i = 1; i <= reads; i++)
     {
         await Task.Delay(intervalMs);
-        foreach (var station in stations)
+        foreach (var stationId in driver.Stations.Order(StringComparer.Ordinal))
         {
             StationReadResult result;
             try
             {
-                result = await driver.ReadStationAsync(station);
+                result = await driver.ReadStationAsync(stationId);
             }
             catch (DriverNotConnectedException ex)
             {
                 Console.WriteLine($"Read {i}/{reads} skipped: {ex.Message}");
-                continue;
+                break;
             }
 
             Console.WriteLine($"Read {i}/{reads} of {result.StationId} at {result.ReadAtUtc:HH:mm:ss.fff} UTC");
@@ -116,12 +126,37 @@ static async Task ReadAsync(IMqttDriver driver, string[] args)
     }
 }
 
+static bool IsTemplate(string file)
+{
+    var options = new System.Text.Json.JsonDocumentOptions { CommentHandling = System.Text.Json.JsonCommentHandling.Skip, AllowTrailingCommas = true };
+    try
+    {
+        using var json = System.Text.Json.JsonDocument.Parse(File.ReadAllText(file), options);
+        return json.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object
+               && json.RootElement.EnumerateObject().Any(p => p.Name.Equals("templateId", StringComparison.OrdinalIgnoreCase));
+    }
+    catch (Exception ex) when (ex is System.Text.Json.JsonException or IOException)
+    {
+        return false; // LoadStation reports the problem with the file
+    }
+}
+
 static async Task BrowseAsync(IMqttDriver driver, string? root)
 {
     var result = await driver.BrowseAsync(root);
     Console.WriteLine($"Browsed '{result.RootTopic}' for {result.Duration.TotalSeconds:0.0} s: " +
                       $"{result.TopicCount} topics, {result.MessagesReceived} messages, stopped by {result.StopReason}");
     Print(result.Root, 0);
+
+    // Templates the explorer proposes: ready to save as a file and use in read mode, or to register with AddTemplateAsync.
+    foreach (var suggestion in result.SuggestedTemplates)
+    {
+        Console.WriteLine();
+        Console.WriteLine($"Proposed template '{suggestion.Template.TemplateId}': {suggestion.StationValues.Count} stations, " +
+                          $"{suggestion.Template.Variables.Count} variables, {suggestion.TopicsCovered} topics" +
+                          (suggestion.IncompleteStations.Count > 0 ? $"; incomplete: {string.Join(", ", suggestion.IncompleteStations)}" : ""));
+        Console.WriteLine(ConfigLoader.ToJson(suggestion.Template));
+    }
 
     // Levels are shown as [+]; topics with data as "-", with their kind, a sample and, for JSON, the paths inside.
     static void Print(TopicNode node, int indent)

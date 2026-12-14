@@ -6,8 +6,8 @@
   "description": "Simulated pumping station, JSON with several values",
   "staleAfterMs": 10000,
   "variables": [
-    { "name": "Pressure", "topic": "planta/est02/datos", "dataType": "Double",  "jsonPath": "$.presion", "timestampPath": "$.ts" },
-    { "name": "Flow",     "topic": "planta/est02/datos", "dataType": "Double",  "jsonPath": "$.caudal",  "timestampPath": "$.ts" },
-    { "name": "Alarm",    "topic": "planta/est02/datos", "dataType": "Boolean", "jsonPath": "$.alarma",  "timestampPath": "$.ts" }
+    { "name": "Pressure", "topic": "plant/st02/data", "dataType": "Double",  "jsonPath": "$.pressure", "timestampPath": "$.ts" },
+    { "name": "Flow",     "topic": "plant/st02/data", "dataType": "Double",  "jsonPath": "$.flow",  "timestampPath": "$.ts" },
+    { "name": "Alarm",    "topic": "plant/st02/data", "dataType": "Boolean", "jsonPath": "$.alarm",  "timestampPath": "$.ts" }
   ]
 }

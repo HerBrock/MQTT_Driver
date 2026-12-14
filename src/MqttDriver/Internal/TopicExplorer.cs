@@ -130,7 +130,8 @@ internal sealed class TopicExplorer
 
         public TopicNode Freeze()
         {
-            var (kind, paths) = MessageCount == 0 ? (PayloadKind.Empty, []) : Analyse(_sample.Span, WholePayloadKept);
+            var analysis = MessageCount == 0 ? Analysis.None : Analyse(_sample.Span, WholePayloadKept);
+            var (kind, paths) = (analysis.Kind, analysis.JsonPaths);
             string? sample = null;
             if (MessageCount > 0 && kind != PayloadKind.Binary)
                 sample = CutUtf8(_sample.Span, MaxSampleBytes);
@@ -138,12 +139,29 @@ internal sealed class TopicExplorer
             return new TopicNode(
                 name, topic, MessageCount > 0, MessageCount, _retained, _lastReceived,
                 kind, sample, MessageCount > 0 && _sampleTruncated, paths, HasDeeperTopics,
-                _children.Values.Select(c => c.Freeze()).ToList());
+                _children.Values.Select(c => c.Freeze()).ToList())
+            {
+                JsonPathTypes = analysis.Types
+            };
         }
     }
 
-    /// <summary>Guesses what a payload is, and for JSON lists the paths of its simple values.</summary>
-    internal static (PayloadKind Kind, IReadOnlyList<string> JsonPaths) Analyse(ReadOnlySpan<byte> bytes, bool complete)
+    internal sealed record Analysis(PayloadKind Kind, IReadOnlyList<string> JsonPaths, IReadOnlyDictionary<string, VariableDataType> Types)
+    {
+        public static readonly Analysis None = new(PayloadKind.Empty, [], new Dictionary<string, VariableDataType>());
+
+        public static implicit operator Analysis((PayloadKind Kind, IReadOnlyList<string> JsonPaths) t) =>
+            new(t.Kind, t.JsonPaths, new Dictionary<string, VariableDataType>());
+
+        public void Deconstruct(out PayloadKind kind, out IReadOnlyList<string> jsonPaths)
+        {
+            kind = Kind;
+            jsonPaths = JsonPaths;
+        }
+    }
+
+    /// <summary>Guesses what a payload is, and for JSON lists the paths of its simple values and their types.</summary>
+    internal static Analysis Analyse(ReadOnlySpan<byte> bytes, bool complete)
     {
         if (bytes.IsEmpty)
             return (PayloadKind.Empty, []);
@@ -162,8 +180,9 @@ internal sealed class TopicExplorer
                 {
                     using var doc = JsonDocument.Parse(text);
                     var paths = new List<string>();
-                    CollectPaths(doc.RootElement, "$", paths);
-                    return (doc.RootElement.ValueKind == JsonValueKind.Array ? PayloadKind.JsonArray : PayloadKind.JsonObject, paths);
+                    var types = new Dictionary<string, VariableDataType>(StringComparer.Ordinal);
+                    CollectPaths(doc.RootElement, "$", paths, types);
+                    return new Analysis(doc.RootElement.ValueKind == JsonValueKind.Array ? PayloadKind.JsonArray : PayloadKind.JsonObject, paths, types);
                 }
                 catch (JsonException)
                 {
@@ -180,7 +199,7 @@ internal sealed class TopicExplorer
         return (PayloadKind.Text, []);
     }
 
-    private static void CollectPaths(JsonElement e, string path, List<string> paths)
+    private static void CollectPaths(JsonElement e, string path, List<string> paths, Dictionary<string, VariableDataType> types)
     {
         if (paths.Count >= MaxJsonPathsPerTopic)
             return;
@@ -188,18 +207,30 @@ internal sealed class TopicExplorer
         {
             case JsonValueKind.Object:
                 foreach (var p in e.EnumerateObject())
-                    CollectPaths(p.Value, path + PropertySegment(p.Name), paths);
+                    CollectPaths(p.Value, path + PropertySegment(p.Name), paths, types);
                 break;
             case JsonValueKind.Array:
                 var i = 0;
                 foreach (var item in e.EnumerateArray())
-                    CollectPaths(item, $"{path}[{i++}]", paths);
+                    CollectPaths(item, $"{path}[{i++}]", paths, types);
                 break;
             default:
                 paths.Add(path);
+                types[path] = e.ValueKind switch
+                {
+                    JsonValueKind.Number => VariableDataType.Double,
+                    JsonValueKind.True or JsonValueKind.False => VariableDataType.Boolean,
+                    JsonValueKind.String when LooksLikeDate(e.GetString()) => VariableDataType.DateTime,
+                    _ => VariableDataType.String
+                };
                 break;
         }
     }
+
+    // ISO 8601 date and time, such as 2026-12-14T10:00:00Z. Plain numbers are never taken as dates here.
+    private static bool LooksLikeDate(string? text) =>
+        text is { Length: >= 16 } && char.IsAsciiDigit(text[0]) && text.Contains('T') &&
+        DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out _);
 
     // ".name" when the name is simple, ['name'] otherwise, so the path always parses back.
     private static string PropertySegment(string name) =>

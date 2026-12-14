@@ -40,6 +40,9 @@ public static class ConfigLoader
     public static StationDefinition LoadStation(string path) =>
         ParseStation(ReadFile(path), path);
 
+    public static TemplateDefinition LoadTemplate(string path) =>
+        ParseTemplate(ReadFile(path), path);
+
     public static DriverConfig ParseDriverConfig(string json, string source = "json")
     {
         var config = Deserialize<DriverConfig>(json, source);
@@ -54,6 +57,32 @@ public static class ConfigLoader
         return station;
     }
 
+    public static TemplateDefinition ParseTemplate(string json, string source = "json")
+    {
+        var template = Deserialize<TemplateDefinition>(json, source);
+        ThrowIfErrors(source, ValidateTemplate(template));
+        return template;
+    }
+
+    /// <summary>
+    /// Writes a template as JSON in the same format <see cref="ParseTemplate"/> reads, for example to save
+    /// a template the explorer proposed. Indented, camelCase, enums as text.
+    /// </summary>
+    public static string ToJson(TemplateDefinition template) => JsonSerializer.Serialize(template, WriteOptions);
+
+    /// <summary>Writes a station as JSON in the same format <see cref="ParseStation"/> reads.</summary>
+    public static string ToJson(StationDefinition station) => JsonSerializer.Serialize(station, WriteOptions);
+
+    private static readonly JsonSerializerOptions WriteOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true,
+        // Keeps accented letters readable (Presión), still escaping characters that are unsafe in HTML.
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.Create(System.Text.Unicode.UnicodeRanges.All),
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        Converters = { new JsonStringEnumConverter(allowIntegerValues: false) }
+    };
+
     /// <summary>Checks a configuration built in code. Throws <see cref="DriverConfigException"/> if it is not valid.</summary>
     public static void Validate(DriverConfig config)
     {
@@ -66,6 +95,29 @@ public static class ConfigLoader
     {
         ArgumentNullException.ThrowIfNull(station);
         ThrowIfErrors($"station {station.StationId}", ValidateStation(station));
+    }
+
+    /// <summary>Checks a template built in code. Throws <see cref="DriverConfigException"/> if it is not valid.</summary>
+    public static void Validate(TemplateDefinition template)
+    {
+        ArgumentNullException.ThrowIfNull(template);
+        ThrowIfErrors($"template {template.TemplateId}", ValidateTemplate(template));
+    }
+
+    /// <summary>
+    /// True if <paramref name="level"/> can be one level of a topic (the text between two <c>/</c>),
+    /// as the value of <c>{station}</c> must be: not empty, without <c>/ + #</c> or the null character.
+    /// </summary>
+    public static bool IsValidTopicLevel(string? level, out string? error)
+    {
+        error = null;
+        if (string.IsNullOrEmpty(level))
+            error = "must not be empty";
+        else if (level.IndexOfAny(['/', '+', '#', '\0']) >= 0)
+            error = "must not contain '/', '+', '#' or the null character";
+        else if (Encoding.UTF8.GetByteCount(level) > MaxTopicBytes)
+            error = $"is longer than {MaxTopicBytes} bytes";
+        return error is null;
     }
 
     /// <summary>
@@ -231,6 +283,9 @@ public static class ConfigLoader
         RequirePositive(e.MaxDepth, "explorer.maxDepth", errors);
         if (e.MaxSamplePayloadBytes < 0)
             errors.Add("explorer.maxSamplePayloadBytes must be 0 or greater.");
+        if (e.MinTemplateStations < 2)
+            errors.Add("explorer.minTemplateStations must be 2 or greater: a template is for several stations.");
+        RequirePositive(e.MaxSuggestedTemplates, "explorer.maxSuggestedTemplates", errors);
     }
 
     private static List<string> ValidateStation(StationDefinition s)
@@ -285,6 +340,96 @@ public static class ConfigLoader
         }
 
         return errors;
+    }
+
+    private static List<string> ValidateTemplate(TemplateDefinition t)
+    {
+        var errors = new List<string>();
+        const string placeholder = TemplateDefinition.Placeholder;
+
+        if (t.SchemaVersion != SupportedSchemaVersion)
+            errors.Add($"schemaVersion {t.SchemaVersion} is not supported; expected {SupportedSchemaVersion}.");
+
+        if (string.IsNullOrWhiteSpace(t.TemplateId))
+            errors.Add("templateId is required.");
+
+        if (string.IsNullOrWhiteSpace(t.StationIdFormat) || !t.StationIdFormat.Contains(placeholder, StringComparison.Ordinal))
+            errors.Add($"stationIdFormat must contain {placeholder}, so that each station gets its own id.");
+
+        if (t.StaleAfterMs is <= 0)
+            errors.Add("staleAfterMs must be greater than 0.");
+
+        if (t.Variables is null || t.Variables.Count == 0)
+        {
+            errors.Add("variables must contain at least one variable.");
+        }
+        else
+        {
+            // Check the variables as a station would see them, with a sample value in the placeholder,
+            // then the rules that only templates have.
+            var asStation = new StationDefinition
+            {
+                StationId = "x",
+                Variables = t.Variables.Select(v => v is null ? null! : new VariableDefinition
+                {
+                    Name = v.Name,
+                    Topic = (v.Topic ?? "").Replace(placeholder, "x", StringComparison.Ordinal),
+                    DataType = v.DataType,
+                    JsonPath = v.JsonPath,
+                    TimestampPath = v.TimestampPath,
+                    StaleAfterMs = v.StaleAfterMs
+                }).ToList()
+            };
+            errors.AddRange(ValidateStation(asStation).Where(e => e.StartsWith("variables[", StringComparison.Ordinal)));
+
+            for (var i = 0; i < t.Variables.Count; i++)
+            {
+                var topic = t.Variables[i]?.Topic;
+                if (string.IsNullOrEmpty(topic))
+                    continue;
+                var levels = topic.Split('/');
+                var count = levels.Count(l => l == placeholder);
+                if (count != 1)
+                    errors.Add($"variables[{i}].topic '{topic}' must contain {placeholder} exactly once, as a whole level (for example plant/{placeholder}/temperature).");
+                else if (topic.Replace(placeholder, "", StringComparison.Ordinal).IndexOfAny(['{', '}']) >= 0)
+                    errors.Add($"variables[{i}].topic '{topic}' has braces other than {placeholder}; check the spelling of the placeholder.");
+            }
+        }
+
+        var stations = t.Stations ?? [];
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < stations.Count; i++)
+        {
+            if (!IsValidTopicLevel(stations[i], out var levelError))
+                errors.Add($"stations[{i}] '{stations[i]}' {levelError}.");
+            else if (!seen.Add(stations[i]))
+                errors.Add($"stations[{i}] '{stations[i]}' is duplicated.");
+        }
+
+        var d = t.Discovery;
+        if (d is null)
+        {
+            errors.Add("discovery must not be null; leave it out to turn discovery off.");
+        }
+        else
+        {
+            RequirePositive(d.MaxStations, "discovery.maxStations", errors);
+            CheckPatterns(d.Include, "discovery.include", errors);
+            CheckPatterns(d.Exclude, "discovery.exclude", errors);
+            if (!d.Enabled && stations.Count == 0)
+                errors.Add("The template creates no station: list some in stations, or set discovery.enabled.");
+        }
+
+        return errors;
+    }
+
+    private static void CheckPatterns(List<string>? patterns, string where, List<string> errors)
+    {
+        if (patterns is null)
+            return;
+        for (var i = 0; i < patterns.Count; i++)
+            if (string.IsNullOrEmpty(patterns[i]))
+                errors.Add($"{where}[{i}] must not be empty.");
     }
 
     private static void RequirePositive(int value, string name, List<string> errors)

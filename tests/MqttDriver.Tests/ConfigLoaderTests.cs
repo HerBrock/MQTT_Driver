@@ -31,7 +31,7 @@ public class ConfigLoaderTests
     {
         var config = ConfigLoader.LoadDriverConfig(ExamplesPath("config.json"));
         Assert.Equal("localhost", config.Broker.Host);
-        Assert.Equal("planta/", config.Explorer.DefaultRootTopic);
+        Assert.Equal("plant/", config.Explorer.DefaultRootTopic);
 
         var secure = ConfigLoader.LoadDriverConfig(ExamplesPath("config-secure.json"));
         Assert.True(secure.Tls.Enabled);
@@ -204,6 +204,14 @@ public class ConfigLoaderTests
     {
         var station = ConfigLoader.LoadStation(ExamplesPath("stations", file));
         Assert.Equal(variables, station.Variables.Count);
+    }
+
+    [Fact]
+    public void Example_template_is_valid()
+    {
+        var template = ConfigLoader.LoadTemplate(ExamplesPath("templates", "TextStation.json"));
+        Assert.Equal("TXT-st01", template.Expand("st01").StationId);
+        Assert.True(template.Discovery.Enabled);
     }
 
     [Fact]
