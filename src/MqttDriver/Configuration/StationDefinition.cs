@@ -19,7 +19,29 @@ public sealed class StationDefinition
     /// </summary>
     public int? StaleAfterMs { get; set; }
 
+    /// <summary>
+    /// Optional. The station is a Sparkplug B edge node or device: its variables are metrics, named in
+    /// <see cref="VariableDefinition.Metric"/>, instead of topics.
+    /// </summary>
+    public SparkplugSource? Sparkplug { get; set; }
+
     public List<VariableDefinition> Variables { get; set; } = [];
+}
+
+/// <summary>
+/// Where a Sparkplug B station's metrics come from. Sparkplug topics are
+/// <c>spBv1.0/{groupId}/{messageType}/{edgeNodeId}[/{deviceId}]</c>.
+/// </summary>
+public sealed class SparkplugSource
+{
+    /// <summary>The Sparkplug group, for example <c>plant</c>.</summary>
+    public string GroupId { get; set; } = "";
+
+    /// <summary>The edge node, for example <c>line1</c>.</summary>
+    public string EdgeNodeId { get; set; } = "";
+
+    /// <summary>Optional. The device under the edge node. Empty: the metrics are the edge node's own.</summary>
+    public string? DeviceId { get; set; }
 }
 
 /// <summary>A variable to read.</summary>
@@ -28,8 +50,14 @@ public sealed class VariableDefinition
     /// <summary>Name the application sees, for example <c>Pressure</c>.</summary>
     public string Name { get; set; } = "";
 
-    /// <summary>Exact topic, without wildcards, for example <c>plant/est02/data</c>.</summary>
+    /// <summary>Exact topic, without wildcards, for example <c>plant/est02/data</c>. Empty in a Sparkplug station.</summary>
     public string Topic { get; set; } = "";
+
+    /// <summary>
+    /// Sparkplug stations only: the metric's name as the edge node publishes it in its BIRTH,
+    /// for example <c>Motor/Speed</c>. Case-sensitive.
+    /// </summary>
+    public string? Metric { get; set; }
 
     /// <summary>Type the value is converted to.</summary>
     public VariableDataType DataType { get; set; } = VariableDataType.String;

@@ -223,6 +223,7 @@ public class ConfigLoaderTests
     [InlineData("EST01.json", 4)]
     [InlineData("EST02.json", 3)]
     [InlineData("EST03.json", 3)]
+    [InlineData("SPARKPLUG-ST01.json", 3)]
     public void Example_stations_are_valid(string file, int variables)
     {
         var station = ConfigLoader.LoadStation(ExamplesPath("stations", file));

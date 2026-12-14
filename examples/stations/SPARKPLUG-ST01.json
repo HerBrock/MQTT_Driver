@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "stationId": "SPARKPLUG-ST01",
+  "description": "Sparkplug B device st01 under edge node line1 (group plant)",
+  "sparkplug": { "groupId": "plant", "edgeNodeId": "line1", "deviceId": "st01" },
+  "variables": [
+    { "name": "Temperature", "metric": "Sensors/Temperature", "dataType": "Double" },
+    { "name": "Running", "metric": "Motor/Running", "dataType": "Boolean" },
+    { "name": "Counter", "metric": "Counter", "dataType": "Int64" }
+  ]
+}

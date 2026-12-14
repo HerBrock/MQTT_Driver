@@ -36,6 +36,18 @@ public static class VariableStatus
 
     /// <summary>The broker refused the subscription (usually access rules).</summary>
     public const string BadSubscriptionRejected = "BadSubscriptionRejected";
+
+    /// <summary>Sparkplug B: the edge node went offline (NDEATH). Its devices' variables too.</summary>
+    public const string BadNodeOffline = "BadNodeOffline";
+
+    /// <summary>Sparkplug B: the device went offline (DDEATH).</summary>
+    public const string BadDeviceOffline = "BadDeviceOffline";
+
+    /// <summary>
+    /// Sparkplug B: the edge node sends metrics by alias, and the driver has not seen the BIRTH that names them
+    /// (it connected later). Values come after the next BIRTH.
+    /// </summary>
+    public const string BadWaitingForBirth = "BadWaitingForBirth";
 }
 
 /// <summary>One variable as known by the driver.</summary>

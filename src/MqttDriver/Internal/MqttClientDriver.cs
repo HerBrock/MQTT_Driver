@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using MQTTnet;
 using MQTTnet.Protocol;
 using MqttDriver.Configuration;
+using MqttDriver.Internal.Sparkplug;
 
 namespace MqttDriver.Internal;
 
@@ -21,6 +22,7 @@ internal sealed class MqttClientDriver : IMqttDriver
     private readonly ILogger _logger;
     private readonly IMqttClient _client;
     private readonly StationRegistry _registry;
+    private readonly SparkplugReceiver _sparkplug;
     private readonly string _clientId;
 
     // Only one Connect or Disconnect at a time.
@@ -58,6 +60,7 @@ internal sealed class MqttClientDriver : IMqttDriver
         _secrets = new SecretResolver(secretProvider);
         _logger = loggerFactory.CreateLogger<MqttClientDriver>();
         _registry = new StationRegistry(config.Subscription.StaleAfterMs);
+        _sparkplug = new SparkplugReceiver(_registry, _logger);
         _clientId = string.IsNullOrWhiteSpace(config.ClientId) ? ClientOptionsFactory.DefaultClientId() : config.ClientId;
 
         _client = new MqttClientFactory().CreateMqttClient();
@@ -309,6 +312,10 @@ internal sealed class MqttClientDriver : IMqttDriver
     {
         var message = e.ApplicationMessage;
         _explorer?.OnMessage(message.Topic, message.Payload, message.Retain);
+
+        // Sparkplug B: binary payloads with many metrics, and edge node state to follow.
+        if (_sparkplug.TryHandle(message.Topic, message.Payload, DateTime.UtcNow, b => RaiseValueChanged(b.StationId, b.ToValue(DateTime.UtcNow))))
+            return Task.CompletedTask;
 
         var bindings = _registry.Route(message.Topic);
         if (bindings.Length == 0 && _registry.Discovering)
