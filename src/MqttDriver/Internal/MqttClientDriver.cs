@@ -1,0 +1,405 @@
+using System.Security.Cryptography.X509Certificates;
+using Microsoft.Extensions.Logging;
+using MQTTnet;
+using MQTTnet.Protocol;
+using MqttDriver.Configuration;
+
+namespace MqttDriver.Internal;
+
+/// <summary>
+/// Implementation of <see cref="IMqttDriver"/> on top of MQTTnet.
+/// The application never sees this class directly; it uses the interface.
+/// </summary>
+internal sealed class MqttClientDriver : IMqttDriver
+{
+    // How many topics go in one SUBSCRIBE or UNSUBSCRIBE packet. Brokers accept many,
+    // but smaller packets keep each request quick with tens of thousands of topics.
+    private const int TopicsPerPacket = 100;
+
+    private readonly DriverConfig _config;
+    private readonly ILogger _logger;
+    private readonly IMqttClient _client;
+    private readonly StationRegistry _registry;
+    private readonly string _clientId;
+
+    // Only one Connect or Disconnect at a time.
+    private readonly SemaphoreSlim _connectionLock = new(1, 1);
+
+    // Only one subscribe/unsubscribe batch at a time, so a reconnection and an AddStation do not interleave.
+    private readonly SemaphoreSlim _subscriptionLock = new(1, 1);
+
+    private DriverState _state = DriverState.Disconnected;
+    private MqttClientOptions? _options;
+    private volatile bool _stopping;
+
+    // Reconnection runs in the background; DisconnectAsync cancels it.
+    private readonly Lock _reconnectLock = new();
+    private CancellationTokenSource? _reconnectCts;
+    private Task _reconnectTask = Task.CompletedTask;
+
+    public MqttClientDriver(DriverConfig config, ILoggerFactory loggerFactory)
+    {
+        _config = config;
+        _logger = loggerFactory.CreateLogger<MqttClientDriver>();
+        _registry = new StationRegistry(config.Subscription.StaleAfterMs);
+        _clientId = string.IsNullOrWhiteSpace(config.ClientId) ? ClientOptionsFactory.DefaultClientId() : config.ClientId;
+
+        _client = new MqttClientFactory().CreateMqttClient();
+        _client.ApplicationMessageReceivedAsync += OnMessageReceived;
+        _client.DisconnectedAsync += OnDisconnected;
+    }
+
+    public DriverState State => _state;
+    public event EventHandler<DriverState>? StateChanged;
+    public event EventHandler<ValueChangedEventArgs>? ValueChanged;
+    public IReadOnlyCollection<string> Stations => _registry.StationIds;
+
+    public async Task ConnectAsync(CancellationToken ct = default)
+    {
+        await _connectionLock.WaitAsync(ct);
+        try
+        {
+            // Already connected (or reconnecting by itself): nothing to do.
+            if (_state is DriverState.Connected or DriverState.Reconnecting)
+                return;
+
+            _stopping = false;
+            SetState(DriverState.Connecting);
+            _options ??= BuildOptions();
+            WarnAboutWeakSecurity();
+
+            _logger.LogInformation("Connecting to {Host}:{Port} as {ClientId}",
+                _config.Broker.Host, _config.Broker.EffectivePort(_config.Tls.Enabled), _clientId);
+            await _client.ConnectAsync(_options, ct);
+            await SubscribeAsync(_registry.Topics, ct);
+
+            SetState(DriverState.Connected);
+            _logger.LogInformation("Connected; listening to {Count} topics", _registry.Topics.Count);
+        }
+        catch
+        {
+            await CloseClientQuietly();
+            SetState(DriverState.Disconnected);
+            throw;
+        }
+        finally
+        {
+            _connectionLock.Release();
+        }
+    }
+
+    public async Task DisconnectAsync(CancellationToken ct = default)
+    {
+        await _connectionLock.WaitAsync(ct);
+        try
+        {
+            _stopping = true;
+            await StopReconnectingAsync();
+            await CloseClientQuietly();
+            if (_state != DriverState.Disconnected)
+                _logger.LogInformation("Disconnected");
+            SetState(DriverState.Disconnected);
+        }
+        finally
+        {
+            _connectionLock.Release();
+        }
+    }
+
+    public async Task AddStationAsync(StationDefinition station, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(station);
+        ConfigLoader.Validate(station);
+
+        var (added, removed) = _registry.Add(station);
+        _logger.LogInformation("Station {Station} registered: {Variables} variables, {New} new topics",
+            station.StationId, station.Variables.Count, added.Count);
+
+        if (_client.IsConnected)
+        {
+            await SubscribeAsync(added, ct);
+            await UnsubscribeAsync(removed, ct);
+        }
+    }
+
+    public async Task RemoveStationAsync(string stationId, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(stationId);
+        var removed = _registry.Remove(stationId);
+        if (removed.Count > 0 && _client.IsConnected)
+            await UnsubscribeAsync(removed, ct);
+    }
+
+    public async Task<StationReadResult> ReadStationAsync(StationDefinition station, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(station);
+        if (_state is DriverState.Disconnected or DriverState.Connecting)
+            throw new DriverNotConnectedException(_state);
+
+        var registered = _registry.Find(station.StationId);
+        if (registered is null || registered.Signature != StationRegistry.SignatureOf(station))
+        {
+            await AddStationAsync(station, ct);
+            registered = _registry.Find(station.StationId)!;
+        }
+
+        var now = DateTime.UtcNow;
+        var values = registered.Bindings.Select(b => b.ToValue(now)).ToList();
+        return new StationReadResult(station.StationId, now, values);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await DisconnectAsync();
+        _client.ApplicationMessageReceivedAsync -= OnMessageReceived;
+        _client.DisconnectedAsync -= OnDisconnected;
+        _client.Dispose();
+        _connectionLock.Dispose();
+        _subscriptionLock.Dispose();
+    }
+
+    // ---------- Receiving ----------
+
+    /// <summary>Called by MQTTnet for every message. Decodes it once per variable and updates the cache.</summary>
+    private Task OnMessageReceived(MqttApplicationMessageReceivedEventArgs e)
+    {
+        var message = e.ApplicationMessage;
+        var bindings = _registry.Route(message.Topic);
+        if (bindings.Length == 0)
+            return Task.CompletedTask; // a topic we no longer listen to
+
+        var now = DateTime.UtcNow;
+        using var payload = new PayloadDecoder.Payload(message.Payload);
+        if (_logger.IsEnabled(LogLevel.Debug))
+            _logger.LogDebug("Message on {Topic}{Retained}: {Payload}", message.Topic, message.Retain ? " (retained)" : "", payload.Text);
+
+        foreach (var binding in bindings)
+        {
+            var decoded = PayloadDecoder.Decode(payload, binding.Definition.DataType, binding.ValuePath, binding.TimestampPath);
+            binding.Entry = new CacheEntry(decoded.Value, decoded.SourceTimestamp, now, decoded.Status, decoded.Error);
+
+            if (!decoded.IsGood)
+                _logger.LogDebug("Station {Station}, variable {Variable}: {Status} {Error}",
+                    binding.StationId, binding.Definition.Name, decoded.Status, decoded.Error);
+
+            RaiseValueChanged(binding.StationId, binding.ToValue(now));
+        }
+        return Task.CompletedTask;
+    }
+
+    private void RaiseValueChanged(string stationId, VariableValue value)
+    {
+        var handler = ValueChanged;
+        if (handler is null)
+            return;
+        try
+        {
+            handler(this, new ValueChangedEventArgs(stationId, value));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "A ValueChanged handler threw an exception; the driver goes on");
+        }
+    }
+
+    // ---------- Subscriptions ----------
+
+    private async Task SubscribeAsync(IReadOnlyCollection<string> topics, CancellationToken ct)
+    {
+        if (topics.Count == 0)
+            return;
+
+        var qos = _config.Subscription.Qos == 0 ? MqttQualityOfServiceLevel.AtMostOnce : MqttQualityOfServiceLevel.AtLeastOnce;
+        await _subscriptionLock.WaitAsync(ct);
+        try
+        {
+            foreach (var chunk in topics.Chunk(TopicsPerPacket))
+            {
+                var builder = new MqttClientSubscribeOptionsBuilder();
+                foreach (var topic in chunk)
+                    builder.WithTopicFilter(topic, qos);
+
+                var result = await _client.SubscribeAsync(builder.Build(), ct);
+                foreach (var item in result.Items)
+                {
+                    // Granted codes are 0, 1 and 2; anything from 0x80 up is a refusal.
+                    if ((int)item.ResultCode < 0x80)
+                        continue;
+                    _logger.LogWarning("The broker refused the subscription to {Topic}: {Reason}", item.TopicFilter.Topic, item.ResultCode);
+                    _registry.MarkRejected(item.TopicFilter.Topic, item.ResultCode.ToString());
+                }
+            }
+        }
+        finally
+        {
+            _subscriptionLock.Release();
+        }
+    }
+
+    private async Task UnsubscribeAsync(IReadOnlyCollection<string> topics, CancellationToken ct)
+    {
+        if (topics.Count == 0)
+            return;
+
+        await _subscriptionLock.WaitAsync(ct);
+        try
+        {
+            foreach (var chunk in topics.Chunk(TopicsPerPacket))
+            {
+                var builder = new MqttClientUnsubscribeOptionsBuilder();
+                foreach (var topic in chunk)
+                    builder.WithTopicFilter(topic);
+                await _client.UnsubscribeAsync(builder.Build(), ct);
+            }
+        }
+        finally
+        {
+            _subscriptionLock.Release();
+        }
+    }
+
+    // ---------- Connection loss and reconnection ----------
+
+    /// <summary>Called by MQTTnet when the connection closes, or when a connection attempt fails.</summary>
+    private Task OnDisconnected(MqttClientDisconnectedEventArgs e)
+    {
+        // A failed attempt (initial or during reconnection) is handled by whoever made it,
+        // and a loss in the middle of ConnectAsync makes ConnectAsync itself fail.
+        if (!e.ClientWasConnected || _stopping || _state == DriverState.Connecting)
+            return Task.CompletedTask;
+
+        lock (_reconnectLock)
+        {
+            if (_reconnectCts is not null)
+                return Task.CompletedTask; // already reconnecting
+
+            if (!_config.Reconnect.Enabled)
+            {
+                _logger.LogWarning("Connection lost ({Reason}); reconnect is disabled", e.Reason);
+                SetState(DriverState.Disconnected);
+                return Task.CompletedTask;
+            }
+
+            _logger.LogWarning("Connection lost ({Reason}). Reconnecting...", e.Reason);
+            SetState(DriverState.Reconnecting);
+            _reconnectCts = new CancellationTokenSource();
+            var token = _reconnectCts.Token;
+            _reconnectTask = Task.Run(() => ReconnectLoopAsync(token), CancellationToken.None);
+        }
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Retries with growing waits (initialDelayMs, doubling up to maxDelayMs) until it works or is cancelled.</summary>
+    private async Task ReconnectLoopAsync(CancellationToken ct)
+    {
+        var delay = _config.Reconnect.InitialDelayMs;
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await Task.Delay(delay, ct);
+                await _client.ConnectAsync(_options!, ct);
+                await SubscribeAsync(_registry.Topics, ct);
+
+                lock (_reconnectLock)
+                {
+                    if (ct.IsCancellationRequested)
+                        return;
+                    _reconnectCts!.Dispose();
+                    _reconnectCts = null;
+                    SetState(DriverState.Connected);
+                }
+                _logger.LogInformation("Reconnected to {Host}", _config.Broker.Host);
+                return;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning("Reconnection failed: {Error}. Next try in {Delay} ms", ex.Message, Math.Min(delay * 2, _config.Reconnect.MaxDelayMs));
+                await CloseClientQuietly();
+                delay = Math.Min(delay * 2, _config.Reconnect.MaxDelayMs);
+            }
+        }
+    }
+
+    private async Task StopReconnectingAsync()
+    {
+        Task task;
+        lock (_reconnectLock)
+        {
+            _reconnectCts?.Cancel();
+            task = _reconnectTask;
+        }
+
+        try
+        {
+            await task;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+
+        lock (_reconnectLock)
+        {
+            _reconnectCts?.Dispose();
+            _reconnectCts = null;
+        }
+    }
+
+    private async Task CloseClientQuietly()
+    {
+        if (!_client.IsConnected)
+            return;
+        try
+        {
+            await _client.DisconnectAsync(new MqttClientDisconnectOptions());
+        }
+        catch (Exception ex)
+        {
+            // The broker may already be gone. We are closing anyway.
+            _logger.LogDebug(ex, "Error while closing the connection");
+        }
+    }
+
+    // ---------- Helpers ----------
+
+    private MqttClientOptions BuildOptions()
+    {
+        var auth = _config.Authentication;
+        var password = auth.Type == AuthenticationType.UserName && auth.Password is not null
+            ? SecretProtector.Resolve(auth.Password, "authentication.password")
+            : null;
+
+        X509Certificate2? ca = null;
+        if (_config.Tls.Enabled && !string.IsNullOrWhiteSpace(_config.Tls.CaCertificatePath))
+            ca = X509CertificateLoader.LoadCertificateFromFile(_config.Tls.CaCertificatePath);
+
+        return ClientOptionsFactory.Build(_config, _clientId, password, ca);
+    }
+
+    private void WarnAboutWeakSecurity()
+    {
+        if (!_config.Tls.Enabled && _config.Authentication.Type == AuthenticationType.UserName)
+            _logger.LogWarning("TLS is off: the user name and password travel unencrypted. Enable tls outside a test bench.");
+        if (_config.Tls.Enabled && _config.Tls.AllowUntrustedCertificates)
+            _logger.LogWarning("tls.allowUntrustedCertificates is on: any broker certificate is accepted. Test bench only.");
+    }
+
+    private void SetState(DriverState state)
+    {
+        if (_state == state)
+            return;
+        _state = state;
+        try
+        {
+            StateChanged?.Invoke(this, state);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "A StateChanged handler threw an exception; the driver goes on");
+        }
+    }
+}
