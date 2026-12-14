@@ -6,6 +6,7 @@
     <Project Path="src/MqttDriver/MqttDriver.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/MqttDriver.LoadTest/MqttDriver.LoadTest.csproj" />
     <Project Path="tests/MqttDriver.Tests/MqttDriver.Tests.csproj" />
   </Folder>
 </Solution>

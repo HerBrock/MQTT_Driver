@@ -32,3 +32,6 @@ jobs:
 
       - name: Test
         run: dotnet test --no-build --configuration Release --logger "console;verbosity=normal"
+
+      - name: Load test (short)
+        run: dotnet run --no-build --configuration Release --project tests/MqttDriver.LoadTest -- --stations 30 --variables 100 --rate 1000 --seconds 3 --burst 5000
