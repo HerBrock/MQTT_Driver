@@ -69,6 +69,13 @@ foreach (var v in result.Values)
     Console.WriteLine($"{v.Name} = {v.Value} ({v.Quality}, {v.Status})");
 ```
 
+For a whole plant, register every station in one call, which is much faster than one call per station:
+
+```csharp
+var stations = Directory.GetFiles("stations", "*.json").Select(ConfigLoader.LoadStation);
+await driver.AddStationsAsync(stations);
+```
+
 ## 4. API reference
 
 ### `MqttDriverFactory`
@@ -154,7 +161,8 @@ One file per broker. Comments (`//`) and trailing commas are allowed. An unknown
   "reconnect": { "enabled": true, "initialDelayMs": 2000, "maxDelayMs": 60000 },
   "subscription": { "qos": 1, "staleAfterMs": 60000 },
   "explorer": { "defaultRootTopic": "plant/", "allowFullBrokerScan": false, "listenMs": 5000, "maxTopics": 5000, "maxMessages": 100000, "maxDepth": 16, "maxSamplePayloadBytes": 512,
-                "suggestTemplates": true, "minTemplateStations": 2, "maxSuggestedTemplates": 20 }
+                "suggestTemplates": true, "minTemplateStations": 2, "maxSuggestedTemplates": 20 },
+  "sparkplug": { "allowRebirthRequests": false, "rebirthMinIntervalMs": 60000 }
 }
 ```
 
@@ -519,8 +527,6 @@ Root rules: `"plant/"` and `"plant"` are the same; no wildcards; `null` uses `ex
 
 ### Proposed templates
 
-Sparkplug B devices are proposed too: the devices of one edge node (`{station}` in `deviceId`), devices with the same id under several edge nodes (`{station}` in `edgeNodeId`), and the edge nodes of a group. Metrics that at least half of the stations have become the variables.
-
 After a browse, `SuggestedTemplates` lists templates the explorer proposes (see [section 7](#7-station-templates)). For every level of the tree, it groups the topics by what comes before that level; the values at that level are candidate stations, and what comes after is a candidate variable. A group of at least `minTemplateStations` stations that share variables becomes a proposal:
 
 ```
@@ -543,7 +549,9 @@ How the variables are built:
 
 - One variable per topic for plain payloads, named after the rest of the topic (`temp`, `motor.rpm`). Type: `Int64` for whole numbers, `Double` for decimals, `Boolean` for `true`/`false`, `String` for text.
 - One variable per value for JSON payloads, named `<topic>.<path>` (`data.pressure`), with its type guessed from the last message. A field named `ts`, `timestamp`, `time`, `datetime` or `date` holding a date or a number is used as `timestampPath` instead of becoming a variable.
-- Binary payloads (for example Sparkplug B) are not proposed yet.
+- Other binary payloads are not proposed.
+
+Sparkplug B devices are proposed too, from the decoded metrics: the devices of one edge node (`{station}` in `deviceId`), devices with the same id under several edge nodes (`{station}` in `edgeNodeId`), and the edge nodes of a group. Metrics that at least half of the stations have become the variables, with the data type that matches each metric's Sparkplug type.
 
 **A proposal is a starting point, not a decision.** It is guessed from one browse: check the names, the types (a decimal value that happened to be `20` in the browse is proposed as `Int64`) and the variables of stations that did not publish during the browse. To keep it, write it as JSON with `ConfigLoader.ToJson(template)`, edit it, and load it later with `ConfigLoader.LoadTemplate`. The sample program prints every proposal as JSON.
 
@@ -791,7 +799,7 @@ Pass an `ILoggerFactory` to `MqttDriverFactory.Create`; the application decides 
 | Level | What |
 | --- | --- |
 | Information | Connecting, connected, disconnected, stations registered, browse start and end. |
-| Warning | Connection lost, failed reconnection, refused subscription, insecure settings. |
+| Warning | Connection lost, failed reconnection, refused subscription, insecure settings (TLS off, untrusted certificates allowed), expired client certificate, failed token renewal, discovery reaching `maxStations`. Sparkplug B: node or device offline, metrics waiting for a BIRTH, sequence gaps, invalid payloads, refused Rebirth requests. |
 | Debug | Every message with its payload, and every conversion problem. **Payloads may contain sensitive data: do not enable Debug in production unless needed.** |
 
 ## 15. The sample program
