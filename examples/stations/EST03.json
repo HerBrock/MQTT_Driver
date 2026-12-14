@@ -1,0 +1,12 @@
+{
+  // Station EST03 of the test server: one value per JSON payload, retained, published slowly.
+  // The last variable does not exist on purpose: it must come back as Bad.
+  "schemaVersion": 1,
+  "stationId": "EST03",
+  "description": "Simulated tank, JSON with one value",
+  "variables": [
+    { "name": "Level",        "topic": "planta/est03/nivel",  "dataType": "Double", "jsonPath": "$.value", "timestampPath": "$.ts", "staleAfterMs": 120000 },
+    { "name": "LevelUnit",    "topic": "planta/est03/nivel",  "dataType": "String", "jsonPath": "$.unit" },
+    { "name": "DoesNotExist", "topic": "planta/est03/nothing", "dataType": "Double" }
+  ]
+}
