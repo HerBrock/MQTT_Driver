@@ -235,13 +235,81 @@ public static class ConfigLoader
 
     private static void ValidateTls(TlsOptions t, List<string> errors)
     {
-        if (string.IsNullOrWhiteSpace(t.CaCertificatePath))
-            return;
-        if (!t.Enabled)
-            errors.Add("tls.caCertificatePath is set but tls.enabled is false.");
-        else if (!File.Exists(t.CaCertificatePath))
-            errors.Add($"tls.caCertificatePath '{t.CaCertificatePath}' does not exist.");
+        if (!string.IsNullOrWhiteSpace(t.CaCertificatePath))
+        {
+            if (!t.Enabled)
+                errors.Add("tls.caCertificatePath is set but tls.enabled is false.");
+            else if (!File.Exists(t.CaCertificatePath))
+                errors.Add($"tls.caCertificatePath '{t.CaCertificatePath}' does not exist.");
+        }
+
+        var alpn = t.AlpnProtocols ?? [];
+        if (alpn.Count > 0 && !t.Enabled)
+            errors.Add("tls.alpnProtocols is set but tls.enabled is false.");
+        for (var i = 0; i < alpn.Count; i++)
+        {
+            if (string.IsNullOrEmpty(alpn[i]) || Encoding.UTF8.GetByteCount(alpn[i]) > 255)
+                errors.Add($"tls.alpnProtocols[{i}] must have 1 to 255 bytes.");
+        }
+
+        if (t.ClientCertificate is { } c)
+        {
+            if (!t.Enabled)
+                errors.Add("tls.clientCertificate is set but tls.enabled is false: a client certificate only works over TLS.");
+            ValidateClientCertificate(c, errors);
+        }
     }
+
+    private static void ValidateClientCertificate(ClientCertificateOptions c, List<string> errors)
+    {
+        const string where = "tls.clientCertificate";
+        if (!Enum.IsDefined(c.Source))
+        {
+            errors.Add($"{where}.source is not valid.");
+            return;
+        }
+
+        if (c.Source == ClientCertificateSource.Store)
+        {
+            var thumbprint = NormalizeThumbprint(c.Thumbprint);
+            if (thumbprint.Length == 0)
+                errors.Add($"{where}.thumbprint is required when source is Store.");
+            else if (thumbprint.Length != 40 || !thumbprint.All(char.IsAsciiHexDigit))
+                errors.Add($"{where}.thumbprint must be 40 hexadecimal characters (the SHA-1 thumbprint shown by the certificate manager).");
+            if (!string.IsNullOrWhiteSpace(c.Path) || !string.IsNullOrWhiteSpace(c.KeyPath) || c.Password is not null)
+                errors.Add($"{where}: path, keyPath and password are for source File; the store keeps the key itself.");
+            if (!Enum.IsDefined(c.StoreLocation))
+                errors.Add($"{where}.storeLocation is not valid.");
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(c.Path))
+        {
+            errors.Add($"{where}.path is required when source is File.");
+        }
+        else
+        {
+            if (!File.Exists(c.Path))
+                errors.Add($"{where}.path '{c.Path}' does not exist.");
+            if (IsPkcs12(c.Path) && !string.IsNullOrWhiteSpace(c.KeyPath))
+                errors.Add($"{where}.keyPath is only for PEM files: a .pfx/.p12 file already holds the key.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(c.KeyPath) && !File.Exists(c.KeyPath))
+            errors.Add($"{where}.keyPath '{c.KeyPath}' does not exist.");
+        if (!string.IsNullOrWhiteSpace(c.Thumbprint))
+            errors.Add($"{where}.thumbprint is for source Store.");
+        if (c.Password is not null)
+            ValidateSecret(c.Password, $"{where}.password", errors);
+    }
+
+    // Copying a thumbprint from the Windows certificate manager often brings spaces and an invisible
+    // left-to-right mark (U+200E) at the start: both are removed.
+    internal static string NormalizeThumbprint(string? thumbprint) =>
+        new((thumbprint ?? "").Where(ch => !char.IsWhiteSpace(ch) && ch != ':' && ch != '\u200e').ToArray());
+
+    internal static bool IsPkcs12(string path) =>
+        System.IO.Path.GetExtension(path).ToLowerInvariant() is ".pfx" or ".p12";
 
     private static void ValidateAuthentication(AuthenticationOptions a, List<string> errors)
     {

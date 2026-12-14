@@ -103,7 +103,9 @@ Work happens on `develop` through pull requests; `main` holds released versions.
 
 ## Tests
 
-Unit tests run everywhere with no external server. Connection tests will use an in-memory MQTTnet broker so GitHub Actions can run them on Windows and Linux. Optional integration tests will run against the separate test server (or a Docker broker) when its address is given.
+Unit tests run everywhere with no external server. Connection tests use in-memory MQTTnet brokers started by the tests themselves, so GitHub Actions runs them on Windows and Linux: plain TCP, TLS with a private CA made on the fly (strict validation, TLS 1.3, mutual TLS with PFX, PEM and encrypted PEM client certificates), and WebSocket (ws and wss, hosted by ASP.NET Core).
+
+Integration tests (`Category=Integration`) run against the separate test server, or any broker where its simulator publishes, when `MQTT_DRIVER_INTEGRATION_BROKER=host[:port]` is set; otherwise they are skipped. They read the example stations and template of the repository and browse the simulator's topics.
 
 ## Windows and Linux
 

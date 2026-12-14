@@ -93,6 +93,63 @@ public sealed class TlsOptions
     /// Only for a test bench: anyone in the middle could read the traffic and the password.
     /// </summary>
     public bool AllowUntrustedCertificates { get; set; }
+
+    /// <summary>
+    /// Optional. A certificate the driver shows to the broker to prove who it is (mutual TLS), as AWS IoT Core
+    /// and many company brokers require. Needs <see cref="Enabled"/>.
+    /// </summary>
+    public ClientCertificateOptions? ClientCertificate { get; set; }
+
+    /// <summary>
+    /// Optional. Protocol names announced in the TLS handshake (ALPN). Only needed by brokers that ask for it,
+    /// such as AWS IoT Core on port 443 with a client certificate: <c>["x-amzn-mqtt-ca"]</c>.
+    /// </summary>
+    public List<string> AlpnProtocols { get; set; } = [];
+}
+
+/// <summary>Where the client certificate and its private key come from.</summary>
+public sealed class ClientCertificateOptions
+{
+    public ClientCertificateSource Source { get; set; } = ClientCertificateSource.File;
+
+    /// <summary>
+    /// File source: the certificate file. <c>.pfx</c>/<c>.p12</c> holds certificate and key together;
+    /// <c>.pem</c>/<c>.crt</c> holds the certificate in PEM, with the key in <see cref="KeyPath"/> or in the same file.
+    /// </summary>
+    public string? Path { get; set; }
+
+    /// <summary>File source, PEM only: the private key file, if it is not inside <see cref="Path"/>.</summary>
+    public string? KeyPath { get; set; }
+
+    /// <summary>
+    /// File source, optional: the password of the <c>.pfx</c> file or of an encrypted PEM key.
+    /// From an environment variable or DPAPI, like every secret; never as plain text.
+    /// </summary>
+    public SecretReference? Password { get; set; }
+
+    /// <summary>Store source: the certificate's thumbprint (SHA-1, 40 hexadecimal characters; spaces and colons are ignored).</summary>
+    public string? Thumbprint { get; set; }
+
+    /// <summary>Store source: which "Personal" store to look in.</summary>
+    public CertificateStoreLocation StoreLocation { get; set; } = CertificateStoreLocation.CurrentUser;
+}
+
+public enum ClientCertificateSource
+{
+    /// <summary>A .pfx/.p12 or PEM file.</summary>
+    File,
+
+    /// <summary>
+    /// The operating system's certificate store ("Personal"/My), found by thumbprint. The safest choice on Windows:
+    /// the private key can be marked non-exportable, or live in a TPM or smart card.
+    /// </summary>
+    Store
+}
+
+public enum CertificateStoreLocation
+{
+    CurrentUser,
+    LocalMachine
 }
 
 public enum TlsVersion

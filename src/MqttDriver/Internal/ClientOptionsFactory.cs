@@ -15,7 +15,9 @@ internal static class ClientOptionsFactory
 
     /// <param name="password">The password, already read from its secret source, or null.</param>
     /// <param name="caCertificate">The private CA to trust, already loaded, or null.</param>
-    public static MqttClientOptions Build(DriverConfig config, string clientId, string? password, X509Certificate2? caCertificate)
+    /// <param name="clientCertificate">The driver's own certificate with its key (mutual TLS), already loaded, or null.</param>
+    public static MqttClientOptions Build(DriverConfig config, string clientId, string? password, X509Certificate2? caCertificate,
+        X509Certificate2? clientCertificate = null)
     {
         var broker = config.Broker;
         var tls = config.Tls;
@@ -47,16 +49,23 @@ internal static class ClientOptionsFactory
 
         if (tls.Enabled)
         {
-            builder.WithTlsOptions(o => o
-                .UseTls()
+            builder.WithTlsOptions(o =>
+            {
+                o.UseTls()
                 .WithTargetHost(broker.Host)
                 .WithSslProtocols(tls.MinimumVersion == TlsVersion.Tls13 ? SslProtocols.Tls13 : SslProtocols.Tls12 | SslProtocols.Tls13)
                 .WithRevocationMode(tls.CheckCertificateRevocation ? X509RevocationMode.Online : X509RevocationMode.NoCheck)
-                .WithCertificateValidationHandler(e => ValidateBrokerCertificate(
-                    e.Certificate, e.SslPolicyErrors, tls, caCertificate)));
+                    .WithCertificateValidationHandler(e => ValidateBrokerCertificate(
+                        e.Certificate, e.SslPolicyErrors, tls, caCertificate));
+                if (clientCertificate is not null)
+                    o.WithClientCertificates([clientCertificate]);
+            });
         }
 
-        return builder.Build();
+        var options = builder.Build();
+        if (tls.Enabled && tls.AlpnProtocols is { Count: > 0 } alpn)
+            options.ChannelOptions.TlsOptions.ApplicationProtocols = alpn.Select(p => new SslApplicationProtocol(p)).ToList();
+        return options;
     }
 
     /// <summary>
