@@ -106,7 +106,9 @@ public class TemplateDriverTests : IAsyncLifetime
         // Two wildcard subscriptions, whatever the number of stations; never the exact topics.
         Assert.True(BrokerSubscriptions().SetEquals(["plant/+/temp", "plant/+/data"]));
 
-        var st02 = await driver.ReadStationAsync("st02");
+        // StationDiscovered comes before the value is stored: wait for it.
+        StationReadResult st02 = null!;
+        await WaitUntil(async () => (st02 = await driver.ReadStationAsync("st02")).Values.All(v => v.Quality == Quality.Good || v.Name == "Temperature"));
         Assert.Equal(1.5, st02.Values.Single(v => v.Name == "Pressure").Value);
         Assert.Equal(true, st02.Values.Single(v => v.Name == "Alarm").Value);
 
@@ -217,7 +219,9 @@ public class TemplateDriverTests : IAsyncLifetime
         await _broker.PublishAsync("plant/st01/temp", "1");
         await WaitUntil(() => Task.FromResult(driver.Stations.Contains("st01")));
 
+        // Wait until the driver has seen the loss; otherwise "Connected" could still be the old state.
         await _broker.StopAsync();
+        await WaitUntil(() => Task.FromResult(driver.State == DriverState.Reconnecting));
         await _broker.RestartAsync();
         await WaitUntil(() => Task.FromResult(driver.State == DriverState.Connected), 10_000);
 
