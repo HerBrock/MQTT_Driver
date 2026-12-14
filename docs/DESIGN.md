@@ -1,6 +1,6 @@
 # MQTT Driver – Design
 
-This document records how the driver is built and why. The usage guide (how to configure and call it) will be `docs/USAGE.md`.
+This document records how the driver is built and why. The usage guide (how to configure and call it) is [USAGE.md](USAGE.md).
 
 ## Summary
 
@@ -32,7 +32,7 @@ flowchart LR
 | Router | Knows which variables depend on each topic. One topic can feed several variables (a JSON payload with several values). |
 | Decoder | Takes the value out of the payload (whole text, or a JSON path) and converts it to the requested type. If it cannot, the variable is `Bad` with the reason. |
 | Cache | Per variable: value, source time (from the payload if present), arrival time and quality. |
-| Explorer | A temporary subscription under a topic prefix that builds the topic tree with a sample payload per topic, within configurable limits. It does not touch the cache. |
+| Explorer | A temporary subscription under a topic prefix that builds the topic tree with a sample payload per topic, within configurable limits. It uses the same connection (one client per driver) and does not touch the cache. |
 
 ## Public API
 
@@ -44,7 +44,7 @@ flowchart LR
 | `AddStationAsync`, `RemoveStationAsync`, `Stations` | Register a station: subscribe to its topics and start filling the cache. Registering the same id again replaces it; removing it unsubscribes from the topics no other station uses. |
 | `ReadStationAsync` | Latest values of a station from the cache, never from the network. An unregistered station is registered on the spot. Throws `DriverNotConnectedException` when disconnected; while reconnecting it answers with the last known values. |
 | `ValueChanged` | Raised for each new value of a registered variable, on the receive thread. A handler that throws is logged and does not stop the driver. |
-| `BrowseAsync` | Listens under a prefix for a while and returns the topic tree (0.1.2). |
+| `BrowseAsync` | Listens under a root topic for a while, on the same connection with QoS 0, and returns the topic tree with a sample payload, a guessed kind and the JSON paths of each topic. |
 
 Every value carries name, topic, converted value, data type, source time, arrival time, quality (`Good`, `Uncertain`, `Bad`), a status name from `VariableStatus` and, when `Bad`, a readable error. A failing variable never fails the rest of the station.
 

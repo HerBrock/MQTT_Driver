@@ -1,11 +1,21 @@
 # MQTT Driver
 
-**Version:** 0.1.1 (in development)  
+**Version:** 0.1.2  
 **Description:** C# client library that reads live data from MQTT brokers for other applications.
 
 MQTT Driver connects to an MQTT broker, listens to the topics of the stations an application asks for, and returns each value with its timestamp and quality. It never publishes: it only listens. It follows the shape of [OPCUA_Driver](https://github.com/HerBrock/OPCUA_Driver), so an application can use both drivers in the same way.
 
-> Work in progress. This version connects, keeps the last value of every registered variable with its quality, and offers `ReadStationAsync` and the `ValueChanged` event. The explorer and the usage guide come next. See the [design](docs/DESIGN.md) for the plan.
+## Features (0.1)
+
+- Reads stations on demand from an in-memory cache (`ReadStationAsync`), and reports each new value as it arrives (`ValueChanged`).
+- Plain-text and JSON payloads, with a JSON path per variable, converted to the requested type.
+- Every value comes with source and arrival timestamps and a `Good`, `Uncertain` or `Bad` quality with its reason. A failing variable never fails the rest of the station.
+- Explorer (`BrowseAsync`) that lists the topics under a root with sample payloads and JSON paths, with limits so it never runs forever on a large broker.
+- Only listens: never publishes. Automatic reconnection with growing waits.
+- TLS 1.2+ with strict certificate checks, user/password with the password in an environment variable or encrypted with Windows DPAPI.
+- MQTT 5.0 and 3.1.1. Windows and Linux (.NET 10), built and tested on both with GitHub Actions.
+
+The [roadmap](docs/DESIGN.md#roadmap-to-10) leads to 1.0 with templates, every connection type and Sparkplug B.
 
 ## Usage
 
@@ -23,18 +33,36 @@ foreach (var v in result.Values)
     Console.WriteLine($"{v.Name} = {v.Value} ({v.Quality}, {v.Status})");
 ```
 
+## How it works
+
+```mermaid
+flowchart LR
+    S["Stations<br/>sensors, PLCs"] --> B["MQTT broker"]
+    B --> D["MQTT Driver<br/>last value of each variable"]
+    D --> A["Application<br/>history, dashboards"]
+```
+
 ## Requirements
 
 - .NET 10 SDK.
 - Windows or Linux.
+- An MQTT broker. For testing, the separate MQTT test server (broker + station simulator) works out of the box.
 
-## Build and test
+## Installation
 
 ```bash
 git clone https://github.com/HerBrock/MQTT_Driver.git
 cd MQTT_Driver
 dotnet build
-dotnet test
+```
+
+To use it from an application, add a project reference to `src/MqttDriver/MqttDriver.csproj`.
+
+To try it against the test server running on the same PC:
+
+```bash
+dotnet run --project samples/MqttDriver.Sample -- read examples/config.json examples/stations/EST01.json examples/stations/EST02.json
+dotnet run --project samples/MqttDriver.Sample -- browse examples/config.json
 ```
 
 ## Project structure
@@ -44,14 +72,24 @@ MQTT_Driver/
 ├── src/MqttDriver/            # The driver library
 │   ├── Configuration/         # JSON loading, validation and secrets
 │   └── Internal/              # Internals (JSON path, connection, cache...)
-├── tests/MqttDriver.Tests/    # xUnit tests
+├── tests/MqttDriver.Tests/    # xUnit tests with an in-process MQTT broker
+├── samples/MqttDriver.Sample/ # Console program that uses the driver
 ├── examples/                  # Example configuration and station JSON files
 └── docs/                      # Design and usage guide
 ```
 
 ## Development
 
-Work is done on `develop` through pull requests; `main` holds released versions. Each pull request raises the third digit of the version.
+```bash
+dotnet test
+```
+
+The tests start their own MQTT broker, so no external server is needed. Work is done on `develop` through pull requests; `main` holds released versions. Each pull request raises the third digit of the version.
+
+## Documentation
+
+- [Usage guide](docs/USAGE.md): API, JSON formats, explorer limits, security, reconnection.
+- [Design](docs/DESIGN.md): architecture, decisions and roadmap.
 
 ## License
 

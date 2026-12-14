@@ -32,6 +32,10 @@ internal sealed class MqttClientDriver : IMqttDriver
     private MqttClientOptions? _options;
     private volatile bool _stopping;
 
+    // Only one browse at a time; _explorer is set while it listens.
+    private readonly SemaphoreSlim _browseLock = new(1, 1);
+    private volatile TopicExplorer? _explorer;
+
     // Reconnection runs in the background; DisconnectAsync cancels it.
     private readonly Lock _reconnectLock = new();
     private CancellationTokenSource? _reconnectCts;
@@ -148,6 +152,78 @@ internal sealed class MqttClientDriver : IMqttDriver
         return new StationReadResult(station.StationId, now, values);
     }
 
+    public async Task<BrowseResult> BrowseAsync(string? rootTopic = null, CancellationToken ct = default)
+    {
+        var options = _config.Explorer;
+        var root = TopicExplorer.NormalizeRoot(rootTopic ?? options.DefaultRootTopic);
+        if (rootTopic is null && string.IsNullOrEmpty(options.DefaultRootTopic))
+            throw new ArgumentException("No root topic given and explorer.defaultRootTopic is not set.", nameof(rootTopic));
+        if (root.Length == 0 && !options.AllowFullBrokerScan)
+            throw new ArgumentException("Exploring the whole broker is not allowed. Give a root topic, or set explorer.allowFullBrokerScan.", nameof(rootTopic));
+        if (root.Length > 0 && !ConfigLoader.IsValidTopic(root, out var error))
+            throw new ArgumentException($"Root topic '{root}' {error}.", nameof(rootTopic));
+        if (_state != DriverState.Connected)
+            throw new DriverNotConnectedException(_state);
+
+        await _browseLock.WaitAsync(ct);
+        try
+        {
+            var explorer = new TopicExplorer(root, options);
+            var started = DateTime.UtcNow;
+            _logger.LogInformation("Browsing {Filter} for up to {Ms} ms, {Topics} topics, {Messages} messages",
+                explorer.Filter, options.ListenMs, options.MaxTopics, options.MaxMessages);
+
+            // Lightest subscription: QoS 0. Set the explorer first, so the retained messages that arrive
+            // right after subscribing are not missed.
+            _explorer = explorer;
+            try
+            {
+                var subscribe = new MqttClientSubscribeOptionsBuilder()
+                    .WithTopicFilter(explorer.Filter, MqttQualityOfServiceLevel.AtMostOnce)
+                    .Build();
+                var result = await _client.SubscribeAsync(subscribe, ct);
+                var code = result.Items.FirstOrDefault()?.ResultCode;
+                if (code is null || (int)code >= 0x80)
+                    throw new InvalidOperationException($"The broker refused the subscription to '{explorer.Filter}': {code}.");
+
+                var timer = Task.Delay(options.ListenMs, ct);
+                var finished = await Task.WhenAny(timer, explorer.LimitReached);
+                ct.ThrowIfCancellationRequested();
+                var reason = finished == explorer.LimitReached ? await explorer.LimitReached : BrowseStopReason.TimeElapsed;
+
+                var browse = new BrowseResult(root, started, DateTime.UtcNow - started, reason,
+                    explorer.MessagesReceived, explorer.TopicCount, explorer.BuildTree());
+                _logger.LogInformation("Browse finished ({Reason}): {Topics} topics, {Messages} messages",
+                    reason, browse.TopicCount, browse.MessagesReceived);
+                return browse;
+            }
+            finally
+            {
+                _explorer = null;
+                await UnsubscribeBrowseQuietly(explorer.Filter);
+            }
+        }
+        finally
+        {
+            _browseLock.Release();
+        }
+    }
+
+    private async Task UnsubscribeBrowseQuietly(string filter)
+    {
+        // Never remove a filter that a station also uses: only browse filters end in #, station topics never do.
+        if (!_client.IsConnected)
+            return;
+        try
+        {
+            await _client.UnsubscribeAsync(new MqttClientUnsubscribeOptionsBuilder().WithTopicFilter(filter).Build());
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not unsubscribe from {Filter}", filter);
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         await DisconnectAsync();
@@ -156,6 +232,7 @@ internal sealed class MqttClientDriver : IMqttDriver
         _client.Dispose();
         _connectionLock.Dispose();
         _subscriptionLock.Dispose();
+        _browseLock.Dispose();
     }
 
     // ---------- Receiving ----------
@@ -164,6 +241,8 @@ internal sealed class MqttClientDriver : IMqttDriver
     private Task OnMessageReceived(MqttApplicationMessageReceivedEventArgs e)
     {
         var message = e.ApplicationMessage;
+        _explorer?.OnMessage(message.Topic, message.Payload, message.Retain);
+
         var bindings = _registry.Route(message.Topic);
         if (bindings.Length == 0)
             return Task.CompletedTask; // a topic we no longer listen to
