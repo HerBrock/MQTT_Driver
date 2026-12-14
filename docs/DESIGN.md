@@ -32,6 +32,7 @@ flowchart LR
 | Router | Knows which variables depend on each topic. One topic can feed several variables (a JSON payload with several values). |
 | Decoder | Takes the value out of the payload (whole text, or a JSON path) and converts it to the requested type. If it cannot, the variable is `Bad` with the reason. |
 | Cache | Per variable: value, source time (from the payload if present), arrival time and quality. |
+| Templates | A template holds the variables shared by many stations, with `{station}` in each topic. It expands into normal stations from an explicit list, and with discovery on it subscribes once per variable topic with `+` in place of `{station}`, creating a station for each new name that passes the include/exclude filters and the `maxStations` limit. |
 | Explorer | A temporary subscription under a topic prefix that builds the topic tree with a sample payload per topic, within configurable limits. It uses the same connection (one client per driver) and does not touch the cache. |
 
 ## Public API
@@ -43,12 +44,17 @@ flowchart LR
 | `ConnectAsync`, `DisconnectAsync` | Open and close the connection. |
 | `AddStationAsync`, `RemoveStationAsync`, `Stations` | Register a station: subscribe to its topics and start filling the cache. Registering the same id again replaces it; removing it unsubscribes from the topics no other station uses. |
 | `ReadStationAsync` | Latest values of a station from the cache, never from the network. An unregistered station is registered on the spot. Throws `DriverNotConnectedException` when disconnected; while reconnecting it answers with the last known values. |
+| `ReadStationAsync(stationId)`, `GetStation` | Read or inspect a registered station by id, for stations created by templates. |
+| `AddTemplateAsync`, `RemoveTemplateAsync`, `Templates` | Register a station template; registering the same id replaces it with all its stations, removing it removes them. |
+| `StationDiscovered` | Raised when discovery creates a station, before its first `ValueChanged`. |
 | `ValueChanged` | Raised for each new value of a registered variable, on the receive thread. A handler that throws is logged and does not stop the driver. |
 | `BrowseAsync` | Listens under a root topic for a while, on the same connection with QoS 0, and returns the topic tree with a sample payload, a guessed kind and the JSON paths of each topic. |
 
 Every value carries name, topic, converted value, data type, source time, arrival time, quality (`Good`, `Uncertain`, `Bad`), a status name from `VariableStatus` and, when `Bad`, a readable error. A failing variable never fails the rest of the station.
 
 The receive thread reads the route table (topic → variables) without locks; adding or removing a station builds a new table and swaps it. Each variable's last value is an immutable record replaced as a whole, so a read never sees half an update. Topics are subscribed in packets of 100, which keeps tens of thousands of subscriptions quick.
+
+Subscriptions are the union of the discovery filters and the exact topics of the stations that no discovery filter covers, so a message is never delivered twice. A discovered station only adds routes (no new subscription), which keeps discovery cheap on the receive thread: 150 stations of 200 variables are discovered and routed in about 0.1 s.
 
 ## Quality
 

@@ -37,11 +37,38 @@ public interface IMqttDriver : IAsyncDisposable
     /// <exception cref="DriverConfigException">The station is not valid.</exception>
     Task AddStationAsync(StationDefinition station, CancellationToken ct = default);
 
-    /// <summary>Forgets a station and unsubscribes from the topics no other station uses. Unknown ids are ignored.</summary>
+    /// <summary>
+    /// Forgets a station and unsubscribes from the topics no other station uses. Unknown ids are ignored.
+    /// A station found by discovery is not discovered again until its template is registered again.
+    /// </summary>
     Task RemoveStationAsync(string stationId, CancellationToken ct = default);
 
-    /// <summary>Ids of the registered stations.</summary>
+    /// <summary>
+    /// Raised when a template's discovery creates a station, before the first ValueChanged of that station.
+    /// It runs on the driver's receive thread, like <see cref="ValueChanged"/>.
+    /// </summary>
+    event EventHandler<StationDiscoveredEventArgs>? StationDiscovered;
+
+    /// <summary>
+    /// Registers a template: creates a station for each value of its <c>stations</c> list and, if its discovery
+    /// is on, subscribes with <c>+</c> in place of <c>{station}</c> and creates the stations it finds.
+    /// Registering a template with an id already registered replaces it, together with every station it created.
+    /// A station of the template with the same id as an existing station replaces that station.
+    /// </summary>
+    /// <exception cref="DriverConfigException">The template is not valid.</exception>
+    Task AddTemplateAsync(TemplateDefinition template, CancellationToken ct = default);
+
+    /// <summary>Forgets a template and every station it created (listed or discovered). Unknown ids are ignored.</summary>
+    Task RemoveTemplateAsync(string templateId, CancellationToken ct = default);
+
+    /// <summary>Ids of the registered templates.</summary>
+    IReadOnlyCollection<string> Templates { get; }
+
+    /// <summary>Ids of the registered stations, including those created by templates.</summary>
     IReadOnlyCollection<string> Stations { get; }
+
+    /// <summary>The definition of a registered station (also one created by a template), or null if there is none.</summary>
+    StationDefinition? GetStation(string stationId);
 
     /// <summary>
     /// Returns the latest value of every variable of a station, from memory: it never waits for the network.
@@ -51,6 +78,14 @@ public interface IMqttDriver : IAsyncDisposable
     /// </summary>
     /// <exception cref="DriverNotConnectedException">The driver was never connected, or was disconnected.</exception>
     Task<StationReadResult> ReadStationAsync(StationDefinition station, CancellationToken ct = default);
+
+    /// <summary>
+    /// Returns the latest value of every variable of a registered station, for example one created by a template.
+    /// Same rules as <see cref="ReadStationAsync(StationDefinition, CancellationToken)"/>.
+    /// </summary>
+    /// <exception cref="KeyNotFoundException">No station with that id is registered.</exception>
+    /// <exception cref="DriverNotConnectedException">The driver was never connected, or was disconnected.</exception>
+    Task<StationReadResult> ReadStationAsync(string stationId, CancellationToken ct = default);
 
     /// <summary>
     /// Explores the broker: subscribes for a while to everything under <paramref name="rootTopic"/>, and returns

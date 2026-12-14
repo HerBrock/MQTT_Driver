@@ -5,8 +5,8 @@
   "stationId": "EST03",
   "description": "Simulated tank, JSON with one value",
   "variables": [
-    { "name": "Level",        "topic": "planta/est03/nivel",  "dataType": "Double", "jsonPath": "$.value", "timestampPath": "$.ts", "staleAfterMs": 120000 },
-    { "name": "LevelUnit",    "topic": "planta/est03/nivel",  "dataType": "String", "jsonPath": "$.unit" },
-    { "name": "DoesNotExist", "topic": "planta/est03/nothing", "dataType": "Double" }
+    { "name": "Level",        "topic": "plant/st03/level",  "dataType": "Double", "jsonPath": "$.value", "timestampPath": "$.ts", "staleAfterMs": 120000 },
+    { "name": "LevelUnit",    "topic": "plant/st03/level",  "dataType": "String", "jsonPath": "$.unit" },
+    { "name": "DoesNotExist", "topic": "plant/st03/nothing", "dataType": "Double" }
   ]
 }
