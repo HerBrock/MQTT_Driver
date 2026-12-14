@@ -51,7 +51,8 @@ internal sealed class VariableBinding
     }
 }
 
-internal sealed class RegisteredStation(StationDefinition definition, string signature, VariableBinding[] bindings)
+internal sealed class RegisteredStation(StationDefinition definition, string signature, VariableBinding[] bindings,
+    string? templateId = null, string? stationValue = null, bool discovered = false)
 {
     public StationDefinition Definition { get; } = definition;
 
@@ -59,26 +60,100 @@ internal sealed class RegisteredStation(StationDefinition definition, string sig
     public string Signature { get; } = signature;
 
     public VariableBinding[] Bindings { get; } = bindings;
+
+    /// <summary>The template that created the station, or null if the application added it directly.</summary>
+    public string? TemplateId { get; } = templateId;
+
+    /// <summary>The value of {station} the template used, or null.</summary>
+    public string? StationValue { get; } = stationValue;
+
+    /// <summary>True if discovery created it, false if it came from a list.</summary>
+    public bool Discovered { get; } = discovered;
+}
+
+/// <summary>A registered template, with what discovery needs to recognise its topics quickly.</summary>
+internal sealed class RegisteredTemplate
+{
+    public RegisteredTemplate(TemplateDefinition definition)
+    {
+        Definition = definition;
+        Filters = definition.Discovery.Enabled
+            ? definition.Variables
+                .Select(v => v.Topic.Replace(TemplateDefinition.Placeholder, "+", StringComparison.Ordinal))
+                .Distinct(StringComparer.Ordinal)
+                .ToArray()
+            : [];
+    }
+
+    public TemplateDefinition Definition { get; }
+    public string Id => Definition.TemplateId;
+
+    /// <summary>The wildcard subscriptions of discovery (empty when it is off), for example plant/+/temperature.</summary>
+    public string[] Filters { get; }
+
+    public int DiscoveredCount { get; set; }
+    public bool LimitWarned { get; set; }
+
+    /// <summary>Values the application removed: discovery does not bring them back until the template is added again.</summary>
+    public HashSet<string> Ignored { get; } = new(StringComparer.Ordinal);
+
+    public bool Accepts(string value)
+    {
+        var d = Definition.Discovery;
+        if (d.Include.Count > 0 && !d.Include.Any(p => TopicPattern.GlobMatches(p, value)))
+            return false;
+        return !d.Exclude.Any(p => TopicPattern.GlobMatches(p, value));
+    }
+}
+
+/// <summary>What discovery did with one message.</summary>
+internal sealed record DiscoveryOutcome(IReadOnlyList<RegisteredStation> Created, IReadOnlyList<RegisteredTemplate> LimitReached)
+{
+    public static readonly DiscoveryOutcome None = new([], []);
 }
 
 /// <summary>
-/// The registered stations and the route from each topic to the variables it feeds.
-/// Changes (add, remove) take a lock and publish a new route table; the receive thread reads
-/// the current table without locking, which matters with thousands of messages per second.
+/// The registered stations and templates, the route from each topic to the variables it feeds,
+/// and the list of subscriptions they need.
+/// Changes take a lock and publish new immutable tables; the receive thread reads the current
+/// tables without locking, which matters with thousands of messages per second.
 /// </summary>
+/// <remarks>
+/// Subscriptions: one wildcard filter per variable topic of each template with discovery on
+/// (plant/+/temperature), plus the exact topic of every other variable. An exact topic that a discovery
+/// filter already covers is not subscribed again: the broker would send the message twice.
+/// </remarks>
 internal sealed class StationRegistry(int defaultStaleAfterMs)
 {
     private readonly Lock _lock = new();
     private readonly Dictionary<string, RegisteredStation> _stations = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, RegisteredTemplate> _templates = new(StringComparer.Ordinal);
+
     private IReadOnlyDictionary<string, VariableBinding[]> _routes = new Dictionary<string, VariableBinding[]>();
+    private HashSet<string> _subscriptions = new(StringComparer.Ordinal);
+
+    // Discovery filter -> (template, level of {station}). Read without locking by the receive thread.
+    private IReadOnlyDictionary<string, (RegisteredTemplate Template, int Level)[]> _discovery =
+        new Dictionary<string, (RegisteredTemplate, int)[]>();
 
     public IReadOnlyCollection<string> StationIds
     {
         get { lock (_lock) return _stations.Keys.ToArray(); }
     }
 
-    /// <summary>Every topic some registered variable listens to.</summary>
-    public IReadOnlyCollection<string> Topics => Volatile.Read(ref _routes).Keys.ToArray();
+    public IReadOnlyCollection<string> TemplateIds
+    {
+        get { lock (_lock) return _templates.Keys.ToArray(); }
+    }
+
+    /// <summary>Every topic or filter the driver must be subscribed to.</summary>
+    public IReadOnlyCollection<string> Subscriptions
+    {
+        get { lock (_lock) return _subscriptions.ToArray(); }
+    }
+
+    /// <summary>True if some template is discovering stations.</summary>
+    public bool Discovering => Volatile.Read(ref _discovery).Count > 0;
 
     public VariableBinding[] Route(string topic) =>
         Volatile.Read(ref _routes).TryGetValue(topic, out var bindings) ? bindings : [];
@@ -93,56 +168,211 @@ internal sealed class StationRegistry(int defaultStaleAfterMs)
         string.Join('\n', s.Variables.Select(v =>
             $"{v.Name}\t{v.Topic}\t{v.DataType}\t{v.JsonPath}\t{v.TimestampPath}\t{v.StaleAfterMs ?? s.StaleAfterMs}"));
 
-    /// <summary>Adds or replaces a station. Returns the topics that start and stop being needed.</summary>
+    /// <summary>Adds or replaces a station. Returns the subscriptions that start and stop being needed.</summary>
     public (IReadOnlyList<string> Added, IReadOnlyList<string> Removed) Add(StationDefinition station)
     {
-        var signature = SignatureOf(station);
         lock (_lock)
         {
             // Same definition already registered: keep it, and keep its cached values.
-            if (_stations.TryGetValue(station.StationId, out var existing) && existing.Signature == signature)
+            if (_stations.TryGetValue(station.StationId, out var existing) && existing.Signature == SignatureOf(station))
                 return ([], []);
 
-            var before = new HashSet<string>(Volatile.Read(ref _routes).Keys);
-            var bindings = station.Variables
-                .Select(v => new VariableBinding(station.StationId, v, v.StaleAfterMs ?? station.StaleAfterMs ?? defaultStaleAfterMs))
-                .ToArray();
-            _stations[station.StationId] = new RegisteredStation(station, signature, bindings);
-            return Rebuild(before);
+            _stations[station.StationId] = Create(station, null, null, false);
+            return Rebuild();
         }
     }
 
-    /// <summary>Removes a station. Returns the topics no other station needs any more.</summary>
+    /// <summary>Removes a station. Returns the subscriptions no longer needed.</summary>
     public IReadOnlyList<string> Remove(string stationId)
     {
         lock (_lock)
         {
-            var before = new HashSet<string>(Volatile.Read(ref _routes).Keys);
-            return _stations.Remove(stationId) ? Rebuild(before).Removed : [];
+            if (!_stations.Remove(stationId, out var removed))
+                return [];
+            if (removed.Discovered && removed.TemplateId is { } t && _templates.TryGetValue(t, out var template))
+            {
+                template.DiscoveredCount--;
+                template.Ignored.Add(removed.StationValue!);
+            }
+            return Rebuild().Removed;
         }
     }
 
-    /// <summary>Marks the variables of a topic the broker refused to subscribe to.</summary>
-    public void MarkRejected(string topic, string reason)
+    /// <summary>
+    /// Adds or replaces a template and creates the stations of its list.
+    /// Returns the subscriptions that start and stop being needed.
+    /// </summary>
+    public (IReadOnlyList<string> Added, IReadOnlyList<string> Removed) AddTemplate(TemplateDefinition template)
     {
+        lock (_lock)
+        {
+            RemoveStationsOf(template.TemplateId);
+            var registered = new RegisteredTemplate(template);
+            _templates[template.TemplateId] = registered;
+            foreach (var value in template.Stations)
+            {
+                var station = template.Expand(value);
+                _stations[station.StationId] = Create(station, template.TemplateId, value, false);
+            }
+            return Rebuild();
+        }
+    }
+
+    /// <summary>Removes a template and every station it created. Returns the subscriptions no longer needed.</summary>
+    public IReadOnlyList<string> RemoveTemplate(string templateId)
+    {
+        lock (_lock)
+        {
+            if (!_templates.Remove(templateId))
+                return [];
+            RemoveStationsOf(templateId);
+            return Rebuild().Removed;
+        }
+    }
+
+    /// <summary>
+    /// Called for a message no variable listens to: if it belongs to a template with discovery on, creates the station.
+    /// Needs no new subscription, because the template's filters already bring the station's messages.
+    /// </summary>
+    public DiscoveryOutcome TryDiscover(string topic)
+    {
+        var index = Volatile.Read(ref _discovery);
+        if (index.Count == 0)
+            return DiscoveryOutcome.None;
+
+        List<RegisteredStation>? created = null;
+        List<RegisteredTemplate>? limit = null;
+        var levels = topic.Split('/');
+        for (var i = 0; i < levels.Length; i++)
+        {
+            var original = levels[i];
+            levels[i] = "+";
+            var filter = string.Join('/', levels);
+            levels[i] = original;
+            if (!index.TryGetValue(filter, out var candidates))
+                continue;
+
+            foreach (var (template, level) in candidates)
+            {
+                if (level != i || original.Length == 0 || !template.Accepts(original))
+                    continue;
+
+                lock (_lock)
+                {
+                    // The template may have been removed or replaced since the index was read.
+                    if (!_templates.TryGetValue(template.Id, out var current) || current != template || template.Ignored.Contains(original))
+                        continue;
+                    var id = template.Definition.StationIdFor(original);
+                    if (_stations.ContainsKey(id))
+                        continue; // already known (from the list, from the application or discovered by another template)
+
+                    if (template.DiscoveredCount >= template.Definition.Discovery.MaxStations)
+                    {
+                        if (!template.LimitWarned)
+                        {
+                            template.LimitWarned = true;
+                            (limit ??= []).Add(template);
+                        }
+                        continue;
+                    }
+
+                    var station = Create(template.Definition.Expand(original), template.Id, original, true);
+                    _stations[station.Definition.StationId] = station;
+                    template.DiscoveredCount++;
+                    AddRoutes(station);
+                    (created ??= []).Add(station);
+                }
+            }
+        }
+        return created is null && limit is null ? DiscoveryOutcome.None : new DiscoveryOutcome(created ?? [], limit ?? []);
+    }
+
+    /// <summary>Marks the variables the broker refused to send (exact topic or filter).</summary>
+    public void MarkRejected(string topicOrFilter, string reason)
+    {
+        var routes = Volatile.Read(ref _routes);
+        var wildcard = topicOrFilter.Contains('+') || topicOrFilter.Contains('#');
+        var topics = wildcard ? routes.Keys.Where(t => TopicPattern.FilterMatches(topicOrFilter, t)) : [topicOrFilter];
+        foreach (var topic in topics)
         foreach (var binding in Route(topic))
         {
             if (binding.Entry.ReceivedTimestamp is null)
                 binding.Entry = new CacheEntry(null, null, null, VariableStatus.BadSubscriptionRejected,
-                    $"The broker refused the subscription to '{topic}': {reason}.");
+                    $"The broker refused the subscription to '{topicOrFilter}': {reason}.");
         }
     }
 
-    private (IReadOnlyList<string> Added, IReadOnlyList<string> Removed) Rebuild(HashSet<string> before)
+    private RegisteredStation Create(StationDefinition station, string? templateId, string? value, bool discovered)
+    {
+        var bindings = station.Variables
+            .Select(v => new VariableBinding(station.StationId, v, v.StaleAfterMs ?? station.StaleAfterMs ?? defaultStaleAfterMs))
+            .ToArray();
+        return new RegisteredStation(station, SignatureOf(station), bindings, templateId, value, discovered);
+    }
+
+    private void RemoveStationsOf(string templateId)
+    {
+        foreach (var id in _stations.Where(p => p.Value.TemplateId == templateId).Select(p => p.Key).ToList())
+            _stations.Remove(id);
+    }
+
+    /// <summary>Adds the routes of one discovered station without rebuilding the rest. Called under the lock.</summary>
+    private void AddRoutes(RegisteredStation station)
+    {
+        var routes = new Dictionary<string, VariableBinding[]>(Volatile.Read(ref _routes), StringComparer.Ordinal);
+        foreach (var group in station.Bindings.GroupBy(b => b.Definition.Topic, StringComparer.Ordinal))
+            routes[group.Key] = routes.TryGetValue(group.Key, out var old) ? [.. old, .. group] : group.ToArray();
+        Volatile.Write(ref _routes, routes);
+    }
+
+    /// <summary>Rebuilds every table from the stations and templates. Called under the lock.</summary>
+    private (IReadOnlyList<string> Added, IReadOnlyList<string> Removed) Rebuild()
     {
         var routes = _stations.Values
             .SelectMany(s => s.Bindings)
             .GroupBy(b => b.Definition.Topic, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.Ordinal);
-        Volatile.Write(ref _routes, routes);
 
-        var added = routes.Keys.Where(t => !before.Contains(t)).ToList();
-        var removed = before.Where(t => !routes.ContainsKey(t)).ToList();
-        return (added, removed);
+        var discovery = new Dictionary<string, List<(RegisteredTemplate, int)>>(StringComparer.Ordinal);
+        foreach (var template in _templates.Values)
+        foreach (var filter in template.Filters)
+        {
+            var level = Array.IndexOf(filter.Split('/'), "+");
+            if (!discovery.TryGetValue(filter, out var list))
+                discovery[filter] = list = [];
+            list.Add((template, level));
+        }
+
+        var subscriptions = new HashSet<string>(discovery.Keys, StringComparer.Ordinal);
+        foreach (var topic in routes.Keys)
+        {
+            if (!IsCovered(topic, discovery))
+                subscriptions.Add(topic);
+        }
+
+        Volatile.Write(ref _routes, routes);
+        Volatile.Write(ref _discovery, discovery.ToDictionary(p => p.Key, p => p.Value.ToArray(), StringComparer.Ordinal));
+
+        var before = _subscriptions;
+        _subscriptions = subscriptions;
+        return (subscriptions.Where(s => !before.Contains(s)).ToList(), before.Where(s => !subscriptions.Contains(s)).ToList());
+    }
+
+    /// <summary>True if some discovery filter (which has a single + and no #) matches the exact topic.</summary>
+    private static bool IsCovered(string topic, Dictionary<string, List<(RegisteredTemplate, int)>> discovery)
+    {
+        if (discovery.Count == 0)
+            return false;
+        var levels = topic.Split('/');
+        for (var i = 0; i < levels.Length; i++)
+        {
+            var original = levels[i];
+            levels[i] = "+";
+            var covered = discovery.ContainsKey(string.Join('/', levels));
+            levels[i] = original;
+            if (covered)
+                return true;
+        }
+        return false;
     }
 }

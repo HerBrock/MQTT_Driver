@@ -1,0 +1,27 @@
+{
+  // Template for stations that publish one plain-text topic per variable, like st01 of the test server.
+  // {station} stands for the station's name in each topic: plant/st01/temperature gives station "TXT-st01".
+  // Every field is explained in docs/USAGE.md, section "Station templates".
+  "schemaVersion": 1,
+  "templateId": "TextStation",
+  "description": "Station with plain-text topics",
+  "stationIdFormat": "TXT-{station}",
+  "variables": [
+    { "name": "Temperature", "topic": "plant/{station}/temperature", "dataType": "Double" },
+    { "name": "Counter",     "topic": "plant/{station}/counter",     "dataType": "Int64" },
+    { "name": "Running",     "topic": "plant/{station}/running",     "dataType": "Boolean" },
+    { "name": "Mode",        "topic": "plant/{station}/mode",        "dataType": "String" }
+  ],
+
+  // Stations created right away, even before any message arrives.
+  "stations": [ "st01" ],
+
+  // Stations found by listening: subscribes to plant/+/temperature, plant/+/counter, ...
+  // and creates a station for each new name that passes the filters.
+  "discovery": {
+    "enabled": true,
+    "include": [ "st*" ],
+    "exclude": [ "st9*" ],
+    "maxStations": 200
+  }
+}

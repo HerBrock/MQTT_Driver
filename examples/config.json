@@ -29,7 +29,7 @@
     "staleAfterMs": 60000
   },
   "explorer": {
-    "defaultRootTopic": "planta/",
+    "defaultRootTopic": "plant/",
     "allowFullBrokerScan": false,
     "listenMs": 5000,
     "maxTopics": 5000,

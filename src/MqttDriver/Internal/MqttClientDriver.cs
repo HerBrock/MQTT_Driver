@@ -56,7 +56,15 @@ internal sealed class MqttClientDriver : IMqttDriver
     public DriverState State => _state;
     public event EventHandler<DriverState>? StateChanged;
     public event EventHandler<ValueChangedEventArgs>? ValueChanged;
+    public event EventHandler<StationDiscoveredEventArgs>? StationDiscovered;
     public IReadOnlyCollection<string> Stations => _registry.StationIds;
+    public IReadOnlyCollection<string> Templates => _registry.TemplateIds;
+
+    public StationDefinition? GetStation(string stationId)
+    {
+        ArgumentNullException.ThrowIfNull(stationId);
+        return _registry.Find(stationId)?.Definition;
+    }
 
     public async Task ConnectAsync(CancellationToken ct = default)
     {
@@ -75,10 +83,10 @@ internal sealed class MqttClientDriver : IMqttDriver
             _logger.LogInformation("Connecting to {Host}:{Port} as {ClientId}",
                 _config.Broker.Host, _config.Broker.EffectivePort(_config.Tls.Enabled), _clientId);
             await _client.ConnectAsync(_options, ct);
-            await SubscribeAsync(_registry.Topics, ct);
+            await SubscribeAsync(_registry.Subscriptions, ct);
 
             SetState(DriverState.Connected);
-            _logger.LogInformation("Connected; listening to {Count} topics", _registry.Topics.Count);
+            _logger.LogInformation("Connected; {Count} subscriptions", _registry.Subscriptions.Count);
         }
         catch
         {
@@ -116,22 +124,45 @@ internal sealed class MqttClientDriver : IMqttDriver
         ConfigLoader.Validate(station);
 
         var (added, removed) = _registry.Add(station);
-        _logger.LogInformation("Station {Station} registered: {Variables} variables, {New} new topics",
+        _logger.LogInformation("Station {Station} registered: {Variables} variables, {New} new subscriptions",
             station.StationId, station.Variables.Count, added.Count);
+        await ApplySubscriptionChangesAsync(added, removed, ct);
+    }
 
-        if (_client.IsConnected)
-        {
-            await SubscribeAsync(added, ct);
-            await UnsubscribeAsync(removed, ct);
-        }
+    public async Task AddTemplateAsync(TemplateDefinition template, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(template);
+        ConfigLoader.Validate(template);
+
+        var (added, removed) = _registry.AddTemplate(template);
+        _logger.LogInformation(
+            "Template {Template} registered: {Variables} variables, {Listed} listed stations, discovery {Discovery}, {New} new subscriptions",
+            template.TemplateId, template.Variables.Count, template.Stations.Count,
+            template.Discovery.Enabled ? "on" : "off", added.Count);
+        await ApplySubscriptionChangesAsync(added, removed, ct);
+    }
+
+    public async Task RemoveTemplateAsync(string templateId, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(templateId);
+        var removed = _registry.RemoveTemplate(templateId);
+        await ApplySubscriptionChangesAsync([], removed, ct);
+    }
+
+    private async Task ApplySubscriptionChangesAsync(IReadOnlyCollection<string> added, IReadOnlyCollection<string> removed, CancellationToken ct)
+    {
+        if (!_client.IsConnected)
+            return; // ConnectAsync and the reconnection subscribe to everything needed
+        // Subscribe first: when an exact topic is replaced by a filter that covers it, no message is lost in between.
+        await SubscribeAsync(added, ct);
+        await UnsubscribeAsync(removed, ct);
     }
 
     public async Task RemoveStationAsync(string stationId, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(stationId);
         var removed = _registry.Remove(stationId);
-        if (removed.Count > 0 && _client.IsConnected)
-            await UnsubscribeAsync(removed, ct);
+        await ApplySubscriptionChangesAsync([], removed, ct);
     }
 
     public async Task<StationReadResult> ReadStationAsync(StationDefinition station, CancellationToken ct = default)
@@ -147,9 +178,25 @@ internal sealed class MqttClientDriver : IMqttDriver
             registered = _registry.Find(station.StationId)!;
         }
 
+        return Snapshot(registered);
+    }
+
+    public Task<StationReadResult> ReadStationAsync(string stationId, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(stationId);
+        if (_state is DriverState.Disconnected or DriverState.Connecting)
+            throw new DriverNotConnectedException(_state);
+
+        var registered = _registry.Find(stationId)
+                         ?? throw new KeyNotFoundException($"Station '{stationId}' is not registered.");
+        return Task.FromResult(Snapshot(registered));
+    }
+
+    private static StationReadResult Snapshot(RegisteredStation station)
+    {
         var now = DateTime.UtcNow;
-        var values = registered.Bindings.Select(b => b.ToValue(now)).ToList();
-        return new StationReadResult(station.StationId, now, values);
+        var values = station.Bindings.Select(b => b.ToValue(now)).ToList();
+        return new StationReadResult(station.Definition.StationId, now, values);
     }
 
     public async Task<BrowseResult> BrowseAsync(string? rootTopic = null, CancellationToken ct = default)
@@ -244,8 +291,13 @@ internal sealed class MqttClientDriver : IMqttDriver
         _explorer?.OnMessage(message.Topic, message.Payload, message.Retain);
 
         var bindings = _registry.Route(message.Topic);
+        if (bindings.Length == 0 && _registry.Discovering)
+        {
+            Discover(message.Topic);
+            bindings = _registry.Route(message.Topic);
+        }
         if (bindings.Length == 0)
-            return Task.CompletedTask; // a topic we no longer listen to
+            return Task.CompletedTask; // a topic we no longer listen to, or a station discovery does not want
 
         var now = DateTime.UtcNow;
         using var payload = new PayloadDecoder.Payload(message.Payload);
@@ -264,6 +316,30 @@ internal sealed class MqttClientDriver : IMqttDriver
             RaiseValueChanged(binding.StationId, binding.ToValue(now));
         }
         return Task.CompletedTask;
+    }
+
+    private void Discover(string topic)
+    {
+        var outcome = _registry.TryDiscover(topic);
+        foreach (var template in outcome.LimitReached)
+            _logger.LogWarning("Template {Template} reached discovery.maxStations ({Max}); new stations are ignored",
+                template.Id, template.Definition.Discovery.MaxStations);
+
+        foreach (var station in outcome.Created)
+        {
+            _logger.LogInformation("Template {Template} discovered station {Station}", station.TemplateId, station.Definition.StationId);
+            var handler = StationDiscovered;
+            if (handler is null)
+                continue;
+            try
+            {
+                handler(this, new StationDiscoveredEventArgs(station.TemplateId!, station.StationValue!, station.Definition));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "A StationDiscovered handler threw an exception; the driver goes on");
+            }
+        }
     }
 
     private void RaiseValueChanged(string stationId, VariableValue value)
@@ -378,7 +454,7 @@ internal sealed class MqttClientDriver : IMqttDriver
             {
                 await Task.Delay(delay, ct);
                 await _client.ConnectAsync(_options!, ct);
-                await SubscribeAsync(_registry.Topics, ct);
+                await SubscribeAsync(_registry.Subscriptions, ct);
 
                 lock (_reconnectLock)
                 {

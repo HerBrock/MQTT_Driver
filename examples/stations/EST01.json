@@ -4,9 +4,9 @@
   "stationId": "EST01",
   "description": "Simulated station, plain text",
   "variables": [
-    { "name": "Temperature", "topic": "planta/est01/temperatura", "dataType": "Double" },
-    { "name": "Counter",     "topic": "planta/est01/contador",    "dataType": "Int64" },
-    { "name": "Running",     "topic": "planta/est01/marcha",      "dataType": "Boolean" },
-    { "name": "Mode",        "topic": "planta/est01/modo",        "dataType": "String" }
+    { "name": "Temperature", "topic": "plant/st01/temperature", "dataType": "Double" },
+    { "name": "Counter",     "topic": "plant/st01/counter",    "dataType": "Int64" },
+    { "name": "Running",     "topic": "plant/st01/running",      "dataType": "Boolean" },
+    { "name": "Mode",        "topic": "plant/st01/mode",        "dataType": "String" }
   ]
 }
