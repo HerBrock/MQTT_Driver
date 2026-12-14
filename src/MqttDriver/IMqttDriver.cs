@@ -51,6 +51,21 @@ public interface IMqttDriver : IAsyncDisposable
     /// </summary>
     /// <exception cref="DriverNotConnectedException">The driver was never connected, or was disconnected.</exception>
     Task<StationReadResult> ReadStationAsync(StationDefinition station, CancellationToken ct = default);
+
+    /// <summary>
+    /// Explores the broker: subscribes for a while to everything under <paramref name="rootTopic"/>, and returns
+    /// the tree of topics found, with a sample of each payload and, for JSON, the paths of its values.
+    /// It stops at the first limit of the <c>explorer</c> section of the configuration (time, topics, messages)
+    /// and then unsubscribes. It does not touch the cache. Only one browse runs at a time.
+    /// </summary>
+    /// <param name="rootTopic">
+    /// Where to start, for example <c>plant/</c> or <c>plant/est01</c>. Null uses explorer.defaultRootTopic.
+    /// An empty root means the whole broker, allowed only with explorer.allowFullBrokerScan.
+    /// </param>
+    /// <exception cref="DriverNotConnectedException">The driver is not connected.</exception>
+    /// <exception cref="ArgumentException">No root was given and none is configured, the root has wildcards, or a full scan is not allowed.</exception>
+    /// <exception cref="InvalidOperationException">The broker refused the subscription (for example, an access rule forbids it).</exception>
+    Task<BrowseResult> BrowseAsync(string? rootTopic = null, CancellationToken ct = default);
 }
 
 public enum DriverState
