@@ -1,0 +1,18 @@
+{
+  // MQTT over secure WebSocket (wss://broker.example.com:443/mqtt), user name and password from an environment variable.
+  "schemaVersion": 1,
+  "broker": {
+    "host": "broker.example.com",
+    "port": 443,
+    "transport": "WebSocket",
+    "webSocketPath": "/mqtt"
+  },
+  "tls": {
+    "enabled": true
+  },
+  "authentication": {
+    "type": "UserName",
+    "userName": "driver",
+    "password": { "source": "Environment", "name": "MQTT_DRIVER_PASSWORD" }
+  }
+}

@@ -1,0 +1,24 @@
+{
+  // Mutual TLS with a client certificate, for example AWS IoT Core (port 8883).
+  // Replace the host and the paths with your own; for port 443 add "alpnProtocols": [ "x-amzn-mqtt-ca" ].
+  // On Windows, "source": "Store" with a thumbprint keeps the key out of files (see docs/USAGE.md).
+  "schemaVersion": 1,
+  "broker": {
+    "host": "abc123-ats.iot.eu-west-1.amazonaws.com",
+    "port": 8883
+  },
+  "clientId": "plant-driver-01",
+  "tls": {
+    "enabled": true,
+    "minimumVersion": "Tls12",
+    "caCertificatePath": "certs/AmazonRootCA1.pem",
+    "clientCertificate": {
+      "source": "File",
+      "path": "certs/driver.pem.crt",
+      "keyPath": "certs/driver-private.pem.key"
+    }
+  },
+  "authentication": {
+    "type": "Anonymous"
+  }
+}

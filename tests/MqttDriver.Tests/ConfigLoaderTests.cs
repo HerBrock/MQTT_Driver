@@ -36,6 +36,19 @@ public class ConfigLoaderTests
         var secure = ConfigLoader.LoadDriverConfig(ExamplesPath("config-secure.json"));
         Assert.True(secure.Tls.Enabled);
         Assert.Equal(SecretSource.Environment, secure.Authentication.Password!.Source);
+
+        var websocket = ConfigLoader.LoadDriverConfig(ExamplesPath("config-websocket.json"));
+        Assert.Equal(MqttTransport.WebSocket, websocket.Broker.Transport);
+    }
+
+    [Fact]
+    public void Client_certificate_example_only_lacks_the_certificate_files()
+    {
+        // The example points at files each user creates; everything else in it must be valid.
+        var errors = Assert.Throws<DriverConfigException>(() =>
+            ConfigLoader.LoadDriverConfig(ExamplesPath("config-client-certificate.json"))).Errors;
+        Assert.Equal(3, errors.Count);
+        Assert.All(errors, e => Assert.Contains("does not exist", e));
     }
 
     [Fact]

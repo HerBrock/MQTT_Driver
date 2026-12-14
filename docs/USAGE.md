@@ -400,8 +400,64 @@ While a browse runs, a topic that is both browsed and registered in a station ma
 | `caCertificatePath` | none | A CA certificate file (PEM or DER) to trust, for brokers with a certificate from a private CA. Without it, the operating system's trusted CAs are used. |
 | `checkCertificateRevocation` | `false` | Ask the CA whether the broker certificate was revoked. Needs access to the CA from the network. |
 | `allowUntrustedCertificates` | `false` | **Insecure.** Accept any certificate. Test bench only: anyone in the middle could read the traffic and the password. The driver logs a warning. |
+| `clientCertificate` | none | The driver's own certificate, for brokers that require one (mutual TLS). See [Client certificates](#client-certificates). |
+| `alpnProtocols` | `[]` | Protocol names announced in the TLS handshake (ALPN). Only for brokers that ask for it: AWS IoT Core on port 443 with a client certificate needs `["x-amzn-mqtt-ca"]`. |
 
 The broker certificate must match `broker.host`: connect with the name written in the certificate, not with an IP address, unless the certificate includes that IP.
+
+### Client certificates
+
+Some brokers do not use passwords: each client proves who it is with a certificate and its private key (mutual TLS). AWS IoT Core works this way, and so do many company brokers. The certificate is used on top of `tls.enabled`; `authentication` can stay `Anonymous`, or add a user name if the broker asks for both.
+
+There are three ways to give the certificate:
+
+```json
+"clientCertificate": { "source": "File", "path": "certs/driver.pfx",
+                       "password": { "source": "Environment", "name": "MQTT_DRIVER_PFX_PASSWORD" } }
+```
+
+```json
+"clientCertificate": { "source": "File", "path": "certs/driver.pem.crt", "keyPath": "certs/driver-private.pem.key" }
+```
+
+```json
+"clientCertificate": { "source": "Store", "thumbprint": "3B 9F 1C ... 8A", "storeLocation": "CurrentUser" }
+```
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `source` | `File` | `File` (a .pfx/.p12 or PEM file) or `Store` (the operating system's certificate store). |
+| `path` | none | File: the certificate. `.pfx`/`.p12` holds certificate and key together. `.pem`/`.crt` holds the certificate in PEM (the format AWS IoT gives). |
+| `keyPath` | none | File, PEM only: the private key file. Leave it out if the key is in the same PEM file as the certificate. |
+| `password` | none | File: the password of the `.pfx`, or of an encrypted PEM key. A secret reference (environment variable or DPAPI), never plain text. |
+| `thumbprint` | none | Store: the certificate's SHA-1 thumbprint, 40 hexadecimal characters. Spaces and colons are ignored, so it can be copied from the Windows certificate manager as is. |
+| `storeLocation` | `CurrentUser` | Store: `CurrentUser` or `LocalMachine` (for a Windows service running as another user). The driver looks in the Personal (My) store. |
+
+**Which one to use.** On Windows, prefer `Store`: import the certificate once in the Windows certificate manager (`certmgr.msc`, or `certlm.msc` for `LocalMachine`) and mark its key as **not exportable**. The key then never sits in a file, and it can live in a TPM or smart card. On Linux, use `File` and protect the key file so only the user that runs the application can read it (`chmod 600`). `LocalMachine` stores are Windows only.
+
+Things to know:
+
+- The certificate is read when connecting, and its subject and expiry date are logged (never the key). An expired certificate is logged as a warning; the broker will refuse it.
+- A wrong password, a key that does not match the certificate, a file without a key or a thumbprint not in the store stop `ConnectAsync` with a `DriverConfigException` that says which one. The message never contains the password.
+- On Windows, a key read from a file is kept in a temporary Windows key container while the driver runs, because Windows TLS cannot use a key that only lives in memory. It is removed when the driver is disposed. On Linux the key stays in memory.
+
+**AWS IoT Core example** (port 8883; for port 443 add `"alpnProtocols": ["x-amzn-mqtt-ca"]`). AWS IoT policies usually require the `clientId` to be the "thing" name:
+
+```json
+{
+  "broker": { "host": "abc123-ats.iot.eu-west-1.amazonaws.com", "port": 8883 },
+  "clientId": "plant-driver-01",
+  "tls": {
+    "enabled": true,
+    "caCertificatePath": "certs/AmazonRootCA1.pem",
+    "clientCertificate": { "path": "certs/driver.pem.crt", "keyPath": "certs/driver-private.pem.key" }
+  }
+}
+```
+
+### WebSocket
+
+With `"transport": "WebSocket"` the driver talks MQTT inside a WebSocket connection (`ws://host:port/path`, or `wss://` when `tls.enabled`). Use it when the broker is behind a web server or proxy, or when only ports 80/443 are open. Everything else works the same: TLS validation, client certificates, user and password, browse and templates. `webSocketPath` must match the broker's endpoint, often `/mqtt` (Mosquitto, HiveMQ, EMQX); the default ports are 80 and 443.
 
 ### Passwords and secrets
 
@@ -422,7 +478,7 @@ The secret is read only when connecting, never logged and never written to disk.
 
 ### What the driver does not do
 
-It never publishes, never stores anything on disk, and logs payloads only at `Debug` level.
+It never publishes, never writes anything to disk (except the temporary Windows key container described in [Client certificates](#client-certificates)), and logs payloads only at `Debug` level.
 
 ## 11. Connection states and reconnection
 
@@ -495,6 +551,9 @@ dotnet run --project samples/MqttDriver.Sample -- protect
 | `BadSubscriptionRejected` | The broker's access rules do not let this user read that topic. |
 | The driver keeps disconnecting and reconnecting | Another client uses the same `clientId`. |
 | `BadTypeMismatch` on numbers | The payload uses a comma as decimal separator, or the value has decimals and the type is `Int32`/`Int64`. |
+| Mutual TLS: the connection closes during the handshake | The broker does not trust the client certificate (wrong CA, not registered or not active in AWS IoT), or its policy does not allow this `clientId`. |
+| AWS IoT on port 443 fails right away | `tls.alpnProtocols` must be `["x-amzn-mqtt-ca"]` on port 443. |
+| WebSocket connection refused with HTTP 404 | `broker.webSocketPath` does not match the broker's endpoint. |
 | TLS fails with a certificate error | The broker certificate is not trusted (set `caCertificatePath`) or its name does not match `broker.host`. |
 | A Dpapi password cannot be decrypted | It was created on another PC or by another Windows user. Create it again where the driver runs, or use `LocalMachine`. |
 | A browse stops with `MaxTopicsReached` | The root is too wide for the limit. Browse a narrower root. |
