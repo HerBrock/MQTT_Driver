@@ -24,6 +24,12 @@ internal static class TopicPattern
         return f.Length == t.Length;
     }
 
+    /// <summary>
+    /// True if every topic <paramref name="filter"/> matches is also matched by <paramref name="cover"/>.
+    /// A <c>+</c> in <paramref name="filter"/> is only covered by a <c>+</c> or <c>#</c> in <paramref name="cover"/>.
+    /// </summary>
+    public static bool FilterCovers(string cover, string filter) => FilterMatches(cover, filter);
+
     /// <summary>True if <paramref name="text"/> matches <paramref name="pattern"/>: <c>*</c> any text, <c>?</c> one character, case-sensitive.</summary>
     public static bool GlobMatches(string pattern, string text)
     {

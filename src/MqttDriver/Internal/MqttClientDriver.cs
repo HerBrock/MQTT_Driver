@@ -254,12 +254,18 @@ internal sealed class MqttClientDriver : IMqttDriver
                 var reason = finished == explorer.LimitReached ? await explorer.LimitReached : BrowseStopReason.TimeElapsed;
 
                 var tree = explorer.BuildTree();
+                var sparkplug = explorer.BuildSparkplug();
                 var browse = new BrowseResult(root, started, DateTime.UtcNow - started, reason,
                     explorer.MessagesReceived, explorer.TopicCount, tree)
                 {
                     SuggestedTemplates = options.SuggestTemplates
                         ? TemplateSuggester.Suggest(tree, options.MinTemplateStations, options.MaxSuggestedTemplates)
-                        : []
+                            .Concat(SparkplugTemplateSuggester.Suggest(sparkplug, options.MinTemplateStations, options.MaxSuggestedTemplates))
+                            .OrderByDescending(t => t.StationValues.Count * t.Template.Variables.Count)
+                            .Take(options.MaxSuggestedTemplates)
+                            .ToList()
+                        : [],
+                    SparkplugDevices = sparkplug
                 };
                 _logger.LogInformation("Browse finished ({Reason}): {Topics} topics, {Messages} messages, {Templates} templates proposed",
                     reason, browse.TopicCount, browse.MessagesReceived, browse.SuggestedTemplates.Count);
@@ -314,7 +320,8 @@ internal sealed class MqttClientDriver : IMqttDriver
         _explorer?.OnMessage(message.Topic, message.Payload, message.Retain);
 
         // Sparkplug B: binary payloads with many metrics, and edge node state to follow.
-        if (_sparkplug.TryHandle(message.Topic, message.Payload, DateTime.UtcNow, b => RaiseValueChanged(b.StationId, b.ToValue(DateTime.UtcNow))))
+        if (_sparkplug.TryHandle(message.Topic, message.Payload, DateTime.UtcNow, b => RaiseValueChanged(b.StationId, b.ToValue(DateTime.UtcNow)),
+                t => ReportDiscovery(_registry.TryDiscoverSparkplug(t))))
             return Task.CompletedTask;
 
         var bindings = _registry.Route(message.Topic);
@@ -345,9 +352,10 @@ internal sealed class MqttClientDriver : IMqttDriver
         return Task.CompletedTask;
     }
 
-    private void Discover(string topic)
+    private void Discover(string topic) => ReportDiscovery(_registry.TryDiscover(topic));
+
+    private void ReportDiscovery(DiscoveryOutcome outcome)
     {
-        var outcome = _registry.TryDiscover(topic);
         foreach (var template in outcome.LimitReached)
             _logger.LogWarning("Template {Template} reached discovery.maxStations ({Max}); new stations are ignored",
                 template.Id, template.Definition.Discovery.MaxStations);

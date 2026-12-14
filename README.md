@@ -1,6 +1,6 @@
 # MQTT Driver
 
-**Version:** 0.5.0  
+**Version:** 0.5.1  
 **Description:** C# client library that reads live data from MQTT brokers for other applications.
 
 MQTT Driver connects to an MQTT broker, listens to the topics of the stations an application asks for, and returns each value with its timestamp and quality. It never publishes: it only listens. It follows the shape of [OPCUA_Driver](https://github.com/HerBrock/OPCUA_Driver), so an application can use both drivers in the same way.
@@ -9,7 +9,7 @@ MQTT Driver connects to an MQTT broker, listens to the topics of the stations an
 
 - Reads stations on demand from an in-memory cache (`ReadStationAsync`), and reports each new value as it arrives (`ValueChanged`).
 - Plain-text and JSON payloads, with a JSON path per variable, converted to the requested type.
-- Sparkplug B (3.0): stations that are edge nodes or devices, with variables named by metric. Follows BIRTH, DATA and DEATH messages, aliases, sequence numbers and sessions (bdSeq), and converts every Sparkplug data type, including arrays, data sets and templates (as JSON). Its own Protocol Buffers decoder, with no extra dependency.
+- Sparkplug B (3.0): stations that are edge nodes or devices, with variables named by metric. Follows BIRTH, DATA and DEATH messages, aliases, sequence numbers and sessions (bdSeq), and converts every Sparkplug data type, including arrays, data sets and templates (as JSON). Templates and discovery for Sparkplug devices, and the explorer lists Sparkplug nodes, devices and metrics. Its own Protocol Buffers decoder, with no extra dependency.
 - Every value comes with source and arrival timestamps and a `Good`, `Uncertain` or `Bad` quality with its reason. A failing variable never fails the rest of the station.
 - Station templates: the variables shared by many stations are written once with a `{station}` placeholder. Stations come from an explicit list or are discovered from the broker with include/exclude filters and a station limit, using one wildcard subscription per variable instead of one per topic.
 - Explorer (`BrowseAsync`) that lists the topics under a root with sample payloads and JSON paths, with limits so it never runs forever on a large broker, and proposes station templates from what it found.

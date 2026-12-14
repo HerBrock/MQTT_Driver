@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Unicode;
 using MqttDriver.Configuration;
+using MqttDriver.Internal.Sparkplug;
 
 namespace MqttDriver.Internal;
 
@@ -20,6 +21,7 @@ internal sealed class TopicExplorer
     private readonly string[] _rootLevels;
     private readonly Lock _lock = new();
     private readonly MutableNode _root;
+    private readonly SparkplugBrowseCollector _sparkplug;
     private readonly TaskCompletionSource<BrowseStopReason> _stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _messages;
     private int _topics;
@@ -31,6 +33,7 @@ internal sealed class TopicExplorer
         RootTopic = rootTopic;
         _rootLevels = rootTopic.Length == 0 ? [] : rootTopic.Split('/');
         _root = new MutableNode(rootTopic.Length == 0 ? "" : _rootLevels[^1], rootTopic);
+        _sparkplug = new SparkplugBrowseCollector(options.MaxSamplePayloadBytes);
     }
 
     public string RootTopic { get; }
@@ -71,11 +74,12 @@ internal sealed class TopicExplorer
                 node = node.Child(levels[i], string.Join('/', levels, 0, i + 1));
             }
 
+            var sparkplug = _sparkplug.OnMessage(topic, payload);
             if (depth <= _options.MaxDepth)
             {
                 if (node.MessageCount == 0)
                     _topics++;
-                node.Record(payload, retained, _options.MaxSamplePayloadBytes);
+                node.Record(payload, retained, _options.MaxSamplePayloadBytes, sparkplug);
             }
 
             _messages++;
@@ -92,6 +96,12 @@ internal sealed class TopicExplorer
             return _root.Freeze();
     }
 
+    public IReadOnlyList<SparkplugDeviceInfo> BuildSparkplug()
+    {
+        lock (_lock)
+            return _sparkplug.Build();
+    }
+
     /// <summary>A tree node while the browse is running.</summary>
     private sealed class MutableNode(string name, string topic)
     {
@@ -100,6 +110,7 @@ internal sealed class TopicExplorer
         private bool _sampleTruncated;
         private bool _retained;
         private DateTime? _lastReceived;
+        private bool _sparkplug;
 
         public int MessageCount { get; private set; }
         public bool HasDeeperTopics { get; set; }
@@ -111,9 +122,10 @@ internal sealed class TopicExplorer
             return child;
         }
 
-        public void Record(ReadOnlySequence<byte> payload, bool retained, int maxSampleBytes)
+        public void Record(ReadOnlySequence<byte> payload, bool retained, int maxSampleBytes, bool sparkplug)
         {
             MessageCount++;
+            _sparkplug = sparkplug;
             _retained = retained;
             _lastReceived = DateTime.UtcNow;
             // Keep a copy, because MQTTnet reuses the payload buffer after the handler returns.
@@ -130,10 +142,12 @@ internal sealed class TopicExplorer
 
         public TopicNode Freeze()
         {
-            var analysis = MessageCount == 0 ? Analysis.None : Analyse(_sample.Span, WholePayloadKept);
+            var analysis = MessageCount == 0 ? Analysis.None
+                : _sparkplug ? new Analysis(PayloadKind.Sparkplug, [], new Dictionary<string, VariableDataType>())
+                : Analyse(_sample.Span, WholePayloadKept);
             var (kind, paths) = (analysis.Kind, analysis.JsonPaths);
             string? sample = null;
-            if (MessageCount > 0 && kind != PayloadKind.Binary)
+            if (MessageCount > 0 && kind is not (PayloadKind.Binary or PayloadKind.Sparkplug))
                 sample = CutUtf8(_sample.Span, MaxSampleBytes);
 
             return new TopicNode(
