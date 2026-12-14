@@ -25,7 +25,7 @@ How to add the driver to an application, configure it and use it. For the reason
 
 In MQTT nobody asks a device for a value. Devices publish messages on **topics** (for example `plant/est01/temperature`) to a **broker**, and the broker forwards each message to whoever **subscribed** to that topic.
 
-The driver is one of those subscribers, and it **only listens**: it never publishes anything. For every station the application registers, it subscribes to the station's topics and keeps the **last value** of each variable in memory. The application then:
+The driver is one of those subscribers, and it **only listens**: it never publishes anything (the one exception, off by default, is a Sparkplug B Rebirth request, see [section 8](#8-sparkplug-b)). For every station the application registers, it subscribes to the station's topics and keeps the **last value** of each variable in memory. The application then:
 
 - **reads** a station whenever it wants (`ReadStationAsync`): the answer comes from memory at once, never from the network; or
 - **is told** about each new value as it arrives (`ValueChanged` event).
@@ -221,6 +221,13 @@ These limits protect the broker and the application when exploring. **Every brow
 | `suggestTemplates` | `true` | Propose station templates from the browsed tree (see [Proposed templates](#proposed-templates)). It only reads what the browse received: no extra traffic. |
 | `minTemplateStations` | `2` | Stations with common variables a group needs to be proposed. 2 or more. Raise it to ignore small coincidences. |
 | `maxSuggestedTemplates` | `20` | Most templates proposed by one browse, best first. |
+
+### `sparkplug`
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `allowRebirthRequests` | `false` | Let the driver ask Sparkplug B edge nodes for a new BIRTH. The only case where the driver publishes. See [Starting after the BIRTH](#starting-after-the-birth). |
+| `rebirthMinIntervalMs` | `60000` | Least time between two Rebirth requests to the same edge node. |
 
 ## 6. Station JSON
 
@@ -425,7 +432,18 @@ A metric marked null gives `BadNullValue`. Historical metrics (`is_historical`) 
 
 BIRTH messages are not retained: the broker sends them only once, when the edge node or device comes online. If the driver connects later and the node sends its metrics **by alias only**, the driver cannot know which metric each alias is. Those variables show `BadWaitingForBirth` until the node or device sends a new BIRTH (when it restarts), and the driver logs a warning once. Metrics that carry their name are read right away.
 
-A Sparkplug host application would ask the node for a new BIRTH by publishing a *Rebirth* command. The driver only listens and never publishes, so it does not.
+A Sparkplug host application asks the node for a new BIRTH by publishing a *Rebirth* command. By default the driver only listens and does not. The application can allow it in the configuration:
+
+```json
+"sparkplug": { "allowRebirthRequests": true, "rebirthMinIntervalMs": 60000 }
+```
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `allowRebirthRequests` | `false` | When metrics arrive by alias without their BIRTH, or messages were lost (a gap in the sequence), the driver publishes `NCMD` to `spBv1.0/{groupId}/NCMD/{edgeNodeId}` with the metric `Node Control/Rebirth = true` (QoS 0, not retained). The node answers with a new NBIRTH and DBIRTHs. |
+| `rebirthMinIntervalMs` | `60000` | The least time between two requests to the same edge node (at least 1000), so a node is never flooded. |
+
+It is the only message the driver can ever publish. The broker's access rules must let the driver's user publish on `spBv1.0/+/NCMD/+`; if they do not, the request is refused, a warning is logged, and nothing else changes. A rebirth makes the node resend all its metrics, which costs a little traffic: allow it on brokers where you are the host application, or with the plant owner's agreement.
 
 ### Sequence numbers and sessions
 
@@ -707,7 +725,7 @@ The secret is read at every connection (so a changed environment variable or a n
 
 ### What the driver does not do
 
-It never publishes, never writes anything to disk (except the temporary Windows key container described in [Client certificates](#client-certificates)), and logs payloads only at `Debug` level.
+It never publishes (except Sparkplug B Rebirth requests, only if `sparkplug.allowRebirthRequests` is on), never writes anything to disk (except the temporary Windows key container described in [Client certificates](#client-certificates)), and logs payloads only at `Debug` level.
 
 ## 12. Connection states and reconnection
 

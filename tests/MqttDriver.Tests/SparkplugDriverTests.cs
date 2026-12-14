@@ -402,4 +402,78 @@ public class SparkplugDriverTests : IAsyncLifetime
 
     private static TopicNode FindNode(TopicNode node, string topic) =>
         node.Topic == topic ? node : node.Children.Select(c => FindNode(c, topic)).FirstOrDefault(n => n is not null)!;
+
+    // ---------- Rebirth requests ----------
+
+    private List<(string Topic, byte[] Payload)> Published()
+    {
+        lock (_broker.PublishedByClients)
+            return [.. _broker.PublishedByClients];
+    }
+
+    private async Task<IMqttDriver> DriverWithRebirth(bool allow, int intervalMs = 60_000)
+    {
+        var driver = MqttDriverFactory.Create(_broker.Config(c =>
+        {
+            c.Sparkplug.AllowRebirthRequests = allow;
+            c.Sparkplug.RebirthMinIntervalMs = intervalMs;
+        }));
+        await driver.AddStationAsync(Station());
+        await driver.ConnectAsync();
+        return driver;
+    }
+
+    [Fact]
+    public async Task By_default_the_driver_never_publishes()
+    {
+        await using var driver = await DriverWithRebirth(allow: false);
+        await Publish(Device, "DDATA", Payload(5, Metric(null, 10, SparkplugDataType.Double, 30.0)));
+        await Publish(Device, "DDATA", Payload(9, Metric(null, 10, SparkplugDataType.Double, 31.0))); // gap
+        await Task.Delay(300);
+        Assert.Empty(Published());
+    }
+
+    [Fact]
+    public async Task Unknown_aliases_trigger_one_rebirth_request()
+    {
+        await using var driver = await DriverWithRebirth(allow: true);
+        await Publish(Device, "DDATA", Payload(5, Metric(null, 10, SparkplugDataType.Double, 30.0)));
+        await Publish(Device, "DDATA", Payload(6, Metric(null, 10, SparkplugDataType.Double, 31.0)));
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (Published().Count == 0 && DateTime.UtcNow < deadline)
+            await Task.Delay(20);
+        await Task.Delay(200);
+
+        var (topic, payload) = Assert.Single(Published()); // the second DATA is within the minimum interval
+        Assert.Equal("spBv1.0/plant/NCMD/line1", topic);
+        var metric = SparkplugDecoder.Decode(payload).Metrics.Single();
+        Assert.Equal("Node Control/Rebirth", metric.Name);
+        Assert.Equal(SparkplugDataType.Boolean, metric.DataType);
+        Assert.Equal(true, metric.Value);
+    }
+
+    [Fact]
+    public async Task Lost_messages_trigger_a_rebirth_request_again_after_the_interval()
+    {
+        await using var driver = await DriverWithRebirth(allow: true, intervalMs: 1_000);
+        await Publish(Node, "NBIRTH", NBirth(1));
+        await Publish(Device, "DBIRTH", DBirth(1));
+        await Publish(Device, "DDATA", Payload(5, Metric(null, 10, SparkplugDataType.Double, 22.0))); // 2..4 lost
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (Published().Count == 0 && DateTime.UtcNow < deadline)
+            await Task.Delay(20);
+        Assert.Single(Published());
+
+        await Task.Delay(1_100);
+        await Publish(Device, "DDATA", Payload(9, Metric(null, 10, SparkplugDataType.Double, 23.0))); // 6..8 lost
+        deadline = DateTime.UtcNow.AddSeconds(5);
+        while (Published().Count < 2 && DateTime.UtcNow < deadline)
+            await Task.Delay(20);
+        Assert.Equal(2, Published().Count);
+    }
+
+    [Fact]
+    public void Rebirth_interval_is_checked() =>
+        Assert.Contains("rebirthMinIntervalMs", string.Join('\n', Assert.Throws<DriverConfigException>(() =>
+            ConfigLoader.ParseDriverConfig("""{ "broker": { "host": "h" }, "sparkplug": { "allowRebirthRequests": true, "rebirthMinIntervalMs": 10 } }""")).Errors));
 }

@@ -15,10 +15,14 @@ namespace MqttDriver.Internal.Sparkplug;
 /// session's will message and is ignored.</item>
 /// <item>Sequence numbers (seq, 0 to 255): a gap means messages were lost, and is logged.</item>
 /// </list>
-/// The driver never publishes (no rebirth requests, no STATE): it only listens. Called only from the receive
-/// thread, one message at a time, so its state needs no locking.
+/// The driver only listens, unless the application turns on sparkplug.allowRebirthRequests: then, when it does not
+/// know a node's aliases or sees lost messages, it asks the node for a new BIRTH (at most once per
+/// rebirthMinIntervalMs per node) through <paramref name="requestRebirth"/>. It never publishes STATE.
+/// Called only from the receive thread, one message at a time, so its state needs no locking.
 /// </summary>
-internal sealed class SparkplugReceiver(StationRegistry registry, ILogger logger)
+/// <param name="requestRebirth">Publishes a Rebirth request to (group, edge node); null when not allowed.</param>
+internal sealed class SparkplugReceiver(StationRegistry registry, ILogger logger,
+    Action<string, string>? requestRebirth = null, int rebirthMinIntervalMs = 60_000)
 {
     private readonly Dictionary<string, NodeState> _nodes = new(StringComparer.Ordinal);
 
@@ -28,6 +32,7 @@ internal sealed class SparkplugReceiver(StationRegistry registry, ILogger logger
         public ulong? LastSeq;
         public bool BirthSeen;
         public bool WaitingLogged;
+        public DateTime? LastRebirthRequest;
         public readonly HashSet<string> DevicesBorn = new(StringComparer.Ordinal);
         // (device or "", alias) -> metric name. Aliases are unique within an edge node.
         public readonly Dictionary<(string Device, ulong Alias), string> Aliases = [];
@@ -168,7 +173,23 @@ internal sealed class SparkplugReceiver(StationRegistry registry, ILogger logger
         }
 
         if (unknown > 0 && route is not null)
+        {
             WaitForBirth(t, node, route, unknown);
+            RequestRebirth(t, node, "metrics arrived by alias without their BIRTH");
+        }
+    }
+
+    /// <summary>Asks the edge node for a new BIRTH, if the application allows it and none was asked recently.</summary>
+    private void RequestRebirth(SparkplugTopic t, NodeState node, string reason)
+    {
+        if (requestRebirth is null)
+            return;
+        var now = DateTime.UtcNow;
+        if (node.LastRebirthRequest is { } last && (now - last).TotalMilliseconds < rebirthMinIntervalMs)
+            return;
+        node.LastRebirthRequest = now;
+        logger.LogInformation("Asking Sparkplug edge node {Group}/{Node} for a new BIRTH: {Reason}", t.GroupId, t.EdgeNodeId, reason);
+        requestRebirth(t.GroupId, t.EdgeNodeId);
     }
 
     /// <summary>
@@ -196,7 +217,12 @@ internal sealed class SparkplugReceiver(StationRegistry registry, ILogger logger
         if (message.Seq is not { } seq)
             return;
         if (node.LastSeq is { } last && seq != (last + 1) % 256)
+        {
             logger.LogWarning("Sparkplug {Group}/{Node}: sequence jumped from {Last} to {Seq}; messages were lost", t.GroupId, t.EdgeNodeId, last, seq);
+            node.LastSeq = seq;
+            RequestRebirth(t, node, "messages were lost");
+            return;
+        }
         node.LastSeq = seq;
     }
 

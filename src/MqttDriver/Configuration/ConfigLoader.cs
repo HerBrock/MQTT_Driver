@@ -219,6 +219,10 @@ public static class ConfigLoader
         if (c.Explorer is null) errors.Add("explorer is required.");
         else ValidateExplorer(c.Explorer, errors);
 
+        if (c.Sparkplug is null) errors.Add("sparkplug must not be null; leave it out for the defaults.");
+        else if (c.Sparkplug.RebirthMinIntervalMs < 1_000)
+            errors.Add("sparkplug.rebirthMinIntervalMs must be at least 1000 (one second).");
+
         return errors;
     }
 
