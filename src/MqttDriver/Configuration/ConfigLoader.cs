@@ -313,15 +313,40 @@ public static class ConfigLoader
 
     private static void ValidateAuthentication(AuthenticationOptions a, List<string> errors)
     {
-        if (a.Type != AuthenticationType.UserName)
-            return;
+        switch (a.Type)
+        {
+            case AuthenticationType.Anonymous:
+                break;
 
-        if (string.IsNullOrWhiteSpace(a.UserName))
-            errors.Add("authentication.userName is required when type is UserName.");
+            case AuthenticationType.UserName:
+                if (string.IsNullOrWhiteSpace(a.UserName))
+                    errors.Add("authentication.userName is required when type is UserName.");
+                // A password is optional in MQTT, but when given it must point to a secret, never be plain text.
+                if (a.Password is not null)
+                    ValidateSecret(a.Password, "authentication.password", errors);
+                if (a.Token is not null)
+                    errors.Add("authentication.token is only for type Jwt.");
+                break;
 
-        // A password is optional in MQTT, but when given it must point to a secret, never be plain text.
-        if (a.Password is not null)
-            ValidateSecret(a.Password, "authentication.password", errors);
+            case AuthenticationType.Jwt:
+                if (a.Token is null)
+                    errors.Add("authentication.token is required when type is Jwt.");
+                else
+                    ValidateSecret(a.Token, "authentication.token", errors);
+                if (a.Password is not null)
+                    errors.Add("authentication.password is not used with type Jwt: the token takes its place.");
+                if (!Enum.IsDefined(a.TokenIn))
+                    errors.Add("authentication.tokenIn is not valid.");
+                else if (a.TokenIn == TokenLocation.UserName && !string.IsNullOrWhiteSpace(a.UserName))
+                    errors.Add("authentication.userName must be empty when tokenIn is UserName: the token is the user name.");
+                if (a.RenewBeforeExpirySeconds < 0)
+                    errors.Add("authentication.renewBeforeExpirySeconds must be 0 or greater.");
+                break;
+
+            default:
+                errors.Add("authentication.type is not valid.");
+                break;
+        }
     }
 
     private static void ValidateSecret(SecretReference s, string where, List<string> errors)
@@ -336,6 +361,9 @@ public static class ConfigLoader
                 break;
             case SecretSource.Dpapi when !IsBase64(s.Value!):
                 errors.Add($"{where}.value is not valid Base64; create it with SecretProtector.Protect.");
+                break;
+            case SecretSource.Application when string.IsNullOrWhiteSpace(s.Name):
+                errors.Add($"{where}.name (the key the application understands) is required when source is Application.");
                 break;
         }
     }

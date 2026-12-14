@@ -42,9 +42,19 @@ internal sealed class MqttClientDriver : IMqttDriver
     private CancellationTokenSource? _reconnectCts;
     private Task _reconnectTask = Task.CompletedTask;
 
-    public MqttClientDriver(DriverConfig config, ILoggerFactory loggerFactory)
+    // Secrets are read at every connection; the credentials holder gives MQTTnet the latest ones.
+    private readonly SecretResolver _secrets;
+    private readonly DriverCredentials _credentials = new();
+
+    // JWT renewal: a reconnection with a new token shortly before the current one expires.
+    private readonly Lock _renewLock = new();
+    private CancellationTokenSource? _renewCts;
+    private volatile bool _renewing;
+
+    public MqttClientDriver(DriverConfig config, ILoggerFactory loggerFactory, SecretProvider? secretProvider = null)
     {
         _config = config;
+        _secrets = new SecretResolver(secretProvider);
         _logger = loggerFactory.CreateLogger<MqttClientDriver>();
         _registry = new StationRegistry(config.Subscription.StaleAfterMs);
         _clientId = string.IsNullOrWhiteSpace(config.ClientId) ? ClientOptionsFactory.DefaultClientId() : config.ClientId;
@@ -78,13 +88,12 @@ internal sealed class MqttClientDriver : IMqttDriver
 
             _stopping = false;
             SetState(DriverState.Connecting);
-            _options ??= BuildOptions();
+            _options ??= await BuildOptionsAsync(ct);
             WarnAboutWeakSecurity();
 
             _logger.LogInformation("Connecting to {Host}:{Port} as {ClientId}",
                 _config.Broker.Host, _config.Broker.EffectivePort(_config.Tls.Enabled), _clientId);
-            await _client.ConnectAsync(_options, ct);
-            await SubscribeAsync(_registry.Subscriptions, ct);
+            await ConnectCoreAsync(ct);
 
             SetState(DriverState.Connected);
             _logger.LogInformation("Connected; {Count} subscriptions", _registry.Subscriptions.Count);
@@ -107,6 +116,7 @@ internal sealed class MqttClientDriver : IMqttDriver
         try
         {
             _stopping = true;
+            StopRenewal();
             await StopReconnectingAsync();
             await CloseClientQuietly();
             if (_state != DriverState.Disconnected)
@@ -281,6 +291,7 @@ internal sealed class MqttClientDriver : IMqttDriver
     public async ValueTask DisposeAsync()
     {
         await DisconnectAsync();
+        StopRenewal();
         _client.ApplicationMessageReceivedAsync -= OnMessageReceived;
         _client.DisconnectedAsync -= OnDisconnected;
         _client.Dispose();
@@ -428,8 +439,9 @@ internal sealed class MqttClientDriver : IMqttDriver
     {
         // A failed attempt (initial or during reconnection) is handled by whoever made it,
         // and a loss in the middle of ConnectAsync makes ConnectAsync itself fail.
-        if (!e.ClientWasConnected || _stopping || _state == DriverState.Connecting)
+        if (!e.ClientWasConnected || _stopping || _renewing || _state == DriverState.Connecting)
             return Task.CompletedTask;
+        StopRenewal();
 
         lock (_reconnectLock)
         {
@@ -444,12 +456,18 @@ internal sealed class MqttClientDriver : IMqttDriver
             }
 
             _logger.LogWarning("Connection lost ({Reason}). Reconnecting...", e.Reason);
-            SetState(DriverState.Reconnecting);
-            _reconnectCts = new CancellationTokenSource();
-            var token = _reconnectCts.Token;
-            _reconnectTask = Task.Run(() => ReconnectLoopAsync(token), CancellationToken.None);
+            StartReconnectingLocked();
         }
         return Task.CompletedTask;
+    }
+
+    /// <summary>Starts the reconnection loop. Call with _reconnectLock held.</summary>
+    private void StartReconnectingLocked()
+    {
+        SetState(DriverState.Reconnecting);
+        _reconnectCts = new CancellationTokenSource();
+        var token = _reconnectCts.Token;
+        _reconnectTask = Task.Run(() => ReconnectLoopAsync(token), CancellationToken.None);
     }
 
     /// <summary>Retries with growing waits (initialDelayMs, doubling up to maxDelayMs) until it works or is cancelled.</summary>
@@ -461,8 +479,7 @@ internal sealed class MqttClientDriver : IMqttDriver
             try
             {
                 await Task.Delay(delay, ct);
-                await _client.ConnectAsync(_options!, ct);
-                await SubscribeAsync(_registry.Subscriptions, ct);
+                await ConnectCoreAsync(ct);
 
                 lock (_reconnectLock)
                 {
@@ -529,20 +546,18 @@ internal sealed class MqttClientDriver : IMqttDriver
 
     // ---------- Helpers ----------
 
-    private MqttClientOptions BuildOptions()
+    private async Task<MqttClientOptions> BuildOptionsAsync(CancellationToken ct)
     {
-        var auth = _config.Authentication;
-        var password = auth.Type == AuthenticationType.UserName && auth.Password is not null
-            ? SecretProtector.Resolve(auth.Password, "authentication.password")
-            : null;
-
         X509Certificate2? ca = null;
         if (_config.Tls.Enabled && !string.IsNullOrWhiteSpace(_config.Tls.CaCertificatePath))
             ca = X509CertificateLoader.LoadCertificateFromFile(_config.Tls.CaCertificatePath);
 
         if (_config.Tls.Enabled && _config.Tls.ClientCertificate is { } clientCertificate)
         {
-            _clientCertificate = ClientCertificateLoader.Load(clientCertificate);
+            var password = clientCertificate.Password is null
+                ? null
+                : await _secrets.ResolveAsync(clientCertificate.Password, "tls.clientCertificate.password", ct);
+            _clientCertificate = ClientCertificateLoader.Load(clientCertificate, password);
             // Subject and expiry help when the broker refuses the certificate; never the key.
             _logger.LogInformation("Client certificate {Subject}, valid until {NotAfter:yyyy-MM-dd}",
                 _clientCertificate.Subject, _clientCertificate.NotAfter);
@@ -550,7 +565,144 @@ internal sealed class MqttClientDriver : IMqttDriver
                 _logger.LogWarning("The client certificate expired on {NotAfter:yyyy-MM-dd}; the broker will refuse it", _clientCertificate.NotAfter);
         }
 
-        return ClientOptionsFactory.Build(_config, _clientId, password, ca, _clientCertificate);
+        return ClientOptionsFactory.Build(_config, _clientId, _credentials, ca, _clientCertificate);
+    }
+
+    /// <summary>Reads the credentials again, connects, subscribes, and schedules the token renewal if needed.</summary>
+    private async Task ConnectCoreAsync(CancellationToken ct)
+    {
+        var expiry = await ResolveCredentialsAsync(ct);
+        var result = await _client.ConnectAsync(_options!, ct);
+        // MQTTnet returns, instead of throwing, when the broker answers the CONNECT with a refusal
+        // (bad user name or password, not authorized, banned...): treat it as a failed connection.
+        if (result.ResultCode != MqttClientConnectResultCode.Success)
+        {
+            await CloseClientQuietly();
+            throw new MqttBrokerRefusedException(result.ResultCode.ToString(), result.ReasonString);
+        }
+        await SubscribeAsync(_registry.Subscriptions, ct);
+        ScheduleRenewal(expiry);
+    }
+
+    /// <summary>Reads the password or token from its source. Returns the token's expiry, if it has one.</summary>
+    private async Task<DateTime?> ResolveCredentialsAsync(CancellationToken ct)
+    {
+        var auth = _config.Authentication;
+        switch (auth.Type)
+        {
+            case AuthenticationType.UserName:
+                var password = auth.Password is null ? null : await _secrets.ResolveAsync(auth.Password, "authentication.password", ct);
+                _credentials.Set(auth.UserName, password);
+                return null;
+
+            case AuthenticationType.Jwt:
+                var token = await _secrets.ResolveAsync(auth.Token!, "authentication.token", ct);
+                var expiry = JwtToken.Expiry(token);
+                if (expiry is { } exp && exp <= DateTime.UtcNow)
+                    throw new DriverConfigException("authentication.token",
+                        [$"The token expired at {exp:yyyy-MM-dd HH:mm:ss} UTC. Give the driver a new one."]);
+                if (auth.TokenIn == TokenLocation.UserName)
+                    _credentials.Set(token, null);
+                else
+                    // MQTT does not allow a password without a user name: an empty one is sent if none is configured.
+                    _credentials.Set(auth.UserName ?? "", token);
+                if (expiry is null)
+                    _logger.LogDebug("The token has no expiry (exp): it is not renewed automatically");
+                else
+                    _logger.LogInformation("Token valid until {Expiry:yyyy-MM-dd HH:mm:ss} UTC", expiry);
+                return expiry;
+
+            default:
+                return null;
+        }
+    }
+
+    // ---------- Token renewal ----------
+
+    private void ScheduleRenewal(DateTime? expiry)
+    {
+        var before = _config.Authentication.RenewBeforeExpirySeconds;
+        if (expiry is null || before <= 0)
+            return;
+
+        // Renew "before" seconds ahead, but never sooner than in one second, and at most halfway through a short token.
+        var remaining = expiry.Value - DateTime.UtcNow;
+        var lead = TimeSpan.FromSeconds(Math.Min(before, remaining.TotalSeconds / 2));
+        var delay = remaining - lead;
+        if (delay < TimeSpan.FromSeconds(1))
+            delay = TimeSpan.FromSeconds(1);
+
+        CancellationToken token;
+        lock (_renewLock)
+        {
+            _renewCts?.Cancel();
+            _renewCts?.Dispose();
+            _renewCts = new CancellationTokenSource();
+            token = _renewCts.Token;
+        }
+        _logger.LogDebug("Token renewal in {Seconds:0} s", delay.TotalSeconds);
+        _ = Task.Run(() => RenewAfterAsync(delay, token), CancellationToken.None);
+    }
+
+    private void StopRenewal()
+    {
+        lock (_renewLock)
+        {
+            _renewCts?.Cancel();
+            _renewCts?.Dispose();
+            _renewCts = null;
+        }
+    }
+
+    /// <summary>
+    /// Reconnects with a new token before the current one expires. MQTT only checks credentials when connecting,
+    /// so a new connection is the way to present a new token. Values in the cache are kept, and retained topics
+    /// refresh them right away. If it fails, the normal reconnection takes over.
+    /// </summary>
+    private async Task RenewAfterAsync(TimeSpan delay, CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(delay, ct);
+            await _connectionLock.WaitAsync(ct);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        try
+        {
+            if (ct.IsCancellationRequested || _state != DriverState.Connected || _stopping)
+                return;
+
+            _logger.LogInformation("The token expires soon: reconnecting with a new one");
+            _renewing = true;
+            try
+            {
+                await CloseClientQuietly();
+                await ConnectCoreAsync(CancellationToken.None);
+                _logger.LogInformation("Reconnected with a renewed token");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning("Could not reconnect with a new token: {Error}. Reconnecting...", ex.Message);
+                await CloseClientQuietly();
+                lock (_reconnectLock)
+                {
+                    if (_reconnectCts is null && !_stopping)
+                        StartReconnectingLocked();
+                }
+            }
+            finally
+            {
+                _renewing = false;
+            }
+        }
+        finally
+        {
+            _connectionLock.Release();
+        }
     }
 
     private void WarnAboutWeakSecurity()

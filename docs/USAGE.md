@@ -67,7 +67,7 @@ foreach (var v in result.Values)
 
 | Member | Description |
 | --- | --- |
-| `Create(DriverConfig config, ILoggerFactory? loggerFactory = null)` | Validates the configuration and creates a driver. Throws `DriverConfigException` if the configuration is not valid. |
+| `Create(DriverConfig config, ILoggerFactory? loggerFactory = null, SecretProvider? secretProvider = null)` | Validates the configuration and creates a driver. Throws `DriverConfigException` if the configuration is not valid. `secretProvider` gives the secrets marked `"source": "Application"` (see [Passwords and secrets](#passwords-and-secrets)). |
 
 ### `ConfigLoader`
 
@@ -125,6 +125,7 @@ All of them throw `DriverConfigException`, whose `Errors` lists **every** proble
 | --- | --- |
 | `DriverConfigException` | A configuration or station is not valid, or a secret cannot be read. `Errors` lists every problem. |
 | `DriverNotConnectedException` | `ReadStationAsync` or `BrowseAsync` while disconnected. `State` says why. |
+| `MqttBrokerRefusedException` | `ConnectAsync` when the broker refuses the credentials or the client. `Reason` is the broker's code, for example `BadUserNameOrPassword` or `NotAuthorized`. |
 | `KeyNotFoundException` | `ReadStationAsync(stationId)` with an id that is not registered. |
 | `ArgumentException` | `BrowseAsync` with no usable root topic. |
 | `InvalidOperationException` | `BrowseAsync` when the broker refuses the subscription. |
@@ -168,11 +169,16 @@ See [section 10](#10-security).
 
 ### `authentication`
 
-| Field | Description |
-| --- | --- |
-| `type` | `Anonymous` or `UserName`. |
-| `userName` | Required with `UserName`. |
-| `password` | Optional. Never a plain string: a reference to a secret (see [section 10](#10-security)). |
+The application chooses how the driver proves who it is with `type`. Every secret is a reference (see [Passwords and secrets](#passwords-and-secrets)), never plain text. Client certificates are set in `tls` and can be combined with any type.
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `type` | `Anonymous` | `Anonymous` (no credentials), `UserName` (user name and password) or `Jwt` (a token, see [Tokens (JWT)](#tokens-jwt)). Azure SAS tokens and MQTT 5 enhanced authentication will follow in 0.4.x. |
+| `userName` | none | Required with `UserName`. With `Jwt`, optional: sent with the token when the broker wants a fixed user name (empty if not set). |
+| `password` | none | `UserName` only, optional. |
+| `token` | none | `Jwt` only, required. Where the token comes from. |
+| `tokenIn` | `Password` | `Jwt` only. `Password` (most brokers) or `UserName` (the token is the user name and no password is sent). |
+| `renewBeforeExpirySeconds` | `60` | `Jwt` only. Reconnect with a new token this many seconds before the current one expires. `0` turns renewal off. |
 
 ### `timeouts`
 
@@ -405,6 +411,31 @@ While a browse runs, a topic that is both browsed and registered in a station ma
 
 The broker certificate must match `broker.host`: connect with the name written in the certificate, not with an IP address, unless the certificate includes that IP.
 
+### Tokens (JWT)
+
+Many brokers and IoT platforms accept a **JSON Web Token** instead of a password: a signed, time-limited text issued by an identity provider (Keycloak, Azure AD/Entra ID, Auth0, a company service...). The driver does not create or check tokens; it sends the token it is given and takes care of its expiry.
+
+```json
+"authentication": {
+  "type": "Jwt",
+  "userName": "plant-driver",
+  "token": { "source": "Application", "name": "plant-broker-token" },
+  "tokenIn": "Password",
+  "renewBeforeExpirySeconds": 60
+}
+```
+
+How it works:
+
+1. At every connection, the driver reads the token from its source (environment variable, DPAPI or the application) and sends it in the password field (or the user name, with `tokenIn: UserName`).
+2. If the token has an expiry (`exp` claim), the driver logs it, and refuses to connect with a token that has already expired (`DriverConfigException`, without showing the token).
+3. MQTT checks credentials only when connecting. So, `renewBeforeExpirySeconds` before the expiry, the driver reads the token again and **reconnects with the new one**, keeping the cache and its subscriptions. The state stays `Connected`; values that are not retained may miss an update during the second this takes. With a short-lived token, it renews halfway through its life at the latest.
+4. If the renewal fails (no new token yet, broker refuses it), the normal reconnection takes over and keeps asking for a token with growing waits.
+
+The source must therefore give a **fresh** token when asked: `Application` is the natural choice, because the application can call its identity provider. With `Environment`, the application must update the variable before the expiry.
+
+A token without `exp` is sent as is and never renewed. A token that is not a JWT at all (an opaque access key) also works: the driver just sends it.
+
 ### Client certificates
 
 Some brokers do not use passwords: each client proves who it is with a certificate and its private key (mutual TLS). AWS IoT Core works this way, and so do many company brokers. The certificate is used on top of `tls.enabled`; `authentication` can stay `Anonymous`, or add a user name if the broker asks for both.
@@ -461,7 +492,7 @@ With `"transport": "WebSocket"` the driver talks MQTT inside a WebSocket connect
 
 ### Passwords and secrets
 
-A password is never written as plain text in the JSON. It points to where the secret is:
+A password, token or key password is never written as plain text in the JSON. It points to where the secret is:
 
 ```json
 "password": { "source": "Environment", "name": "MQTT_DRIVER_PASSWORD" }
@@ -472,9 +503,25 @@ A password is never written as plain text in the JSON. It points to where the se
 ```
 
 - **Environment**: the password is in an environment variable. Works on Windows and Linux.
+- **Application**: the application gives it when the driver asks, through the `secretProvider` passed to `MqttDriverFactory.Create`. `name` tells the application which secret. Use it when the application gets secrets from a vault or an identity provider:
+
+```json
+"token": { "source": "Application", "name": "plant-broker-token" }
+```
+
+```csharp
+var driver = MqttDriverFactory.Create(config, loggerFactory, secretProvider: async (request, ct) =>
+    request.Name switch
+    {
+        "plant-broker-token" => await myIdentityClient.GetAccessTokenAsync(ct),
+        _ => throw new InvalidOperationException($"Unknown secret {request.Name}")
+    });
+```
+
+  The driver asks at every connection and reconnection, so the application can return a fresh value each time. If it throws, `ConnectAsync` fails with a `DriverConfigException` that includes the exception's message, so never put the secret in that message.
 - **Dpapi** (Windows only): the password is encrypted with Windows DPAPI. Create the value with `SecretProtector.Protect("password")` or with the sample program (`protect` mode). It can only be decrypted on the same PC, and with `scope: CurrentUser` (default) only by the same Windows user. Use `LocalMachine` for a Windows service that runs as another user.
 
-The secret is read only when connecting, never logged and never written to disk. Without TLS, a password travels unencrypted, and the driver logs a warning.
+The secret is read at every connection (so a changed environment variable or a new token is picked up at the next one), never logged and never written to disk. Without TLS, a password travels unencrypted, and the driver logs a warning.
 
 ### What the driver does not do
 
@@ -551,6 +598,8 @@ dotnet run --project samples/MqttDriver.Sample -- protect
 | `BadSubscriptionRejected` | The broker's access rules do not let this user read that topic. |
 | The driver keeps disconnecting and reconnecting | Another client uses the same `clientId`. |
 | `BadTypeMismatch` on numbers | The payload uses a comma as decimal separator, or the value has decimals and the type is `Int32`/`Int64`. |
+| `MqttBrokerRefusedException: BadUserNameOrPassword` | Wrong user name, password or token. With a JWT: wrong audience or issuer for this broker, or the token's signature is not trusted by the broker. |
+| "The token expired at ..." | The token source still has an old token. Renew it at the source, or check the clocks of the PC and the identity provider. |
 | Mutual TLS: the connection closes during the handshake | The broker does not trust the client certificate (wrong CA, not registered or not active in AWS IoT), or its policy does not allow this `clientId`. |
 | AWS IoT on port 443 fails right away | `tls.alpnProtocols` must be `["x-amzn-mqtt-ca"]` on port 443. |
 | WebSocket connection refused with HTTP 404 | `broker.webSocketPath` does not match the broker's endpoint. |

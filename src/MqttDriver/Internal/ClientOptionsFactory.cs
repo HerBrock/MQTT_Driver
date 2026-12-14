@@ -13,10 +13,10 @@ internal static class ClientOptionsFactory
     public static string DefaultClientId() =>
         $"mqtt-driver-{Environment.MachineName.ToLowerInvariant()}-{Guid.NewGuid().ToString("N")[..6]}";
 
-    /// <param name="password">The password, already read from its secret source, or null.</param>
+    /// <param name="credentials">Gives user name and password at each connection, or null for none.</param>
     /// <param name="caCertificate">The private CA to trust, already loaded, or null.</param>
     /// <param name="clientCertificate">The driver's own certificate with its key (mutual TLS), already loaded, or null.</param>
-    public static MqttClientOptions Build(DriverConfig config, string clientId, string? password, X509Certificate2? caCertificate,
+    public static MqttClientOptions Build(DriverConfig config, string clientId, IMqttClientCredentialsProvider? credentials, X509Certificate2? caCertificate,
         X509Certificate2? clientCertificate = null)
     {
         var broker = config.Broker;
@@ -44,8 +44,8 @@ internal static class ClientOptionsFactory
             builder.WithTcpServer(broker.Host, port);
         }
 
-        if (config.Authentication.Type == AuthenticationType.UserName)
-            builder.WithCredentials(config.Authentication.UserName, password);
+        if (credentials is not null && config.Authentication.Type != AuthenticationType.Anonymous)
+            builder.WithCredentials(credentials);
 
         if (tls.Enabled)
         {

@@ -166,11 +166,38 @@ public sealed class AuthenticationOptions
 
     /// <summary>Where to get the password. Never written as plain text in the JSON.</summary>
     public SecretReference? Password { get; set; }
+
+    /// <summary>Type Jwt: where to get the token. Read again at every connection, so a renewed token is picked up.</summary>
+    public SecretReference? Token { get; set; }
+
+    /// <summary>Type Jwt: which CONNECT field carries the token. Most brokers expect it as the password.</summary>
+    public TokenLocation TokenIn { get; set; } = TokenLocation.Password;
+
+    /// <summary>
+    /// Type Jwt: when the token has an expiry (<c>exp</c> claim), reconnect with a new token this many seconds
+    /// before it expires, so the broker never closes the connection for an expired token. 0 turns it off.
+    /// </summary>
+    public int RenewBeforeExpirySeconds { get; set; } = 60;
 }
 
 public enum AuthenticationType
 {
+    /// <summary>No credentials.</summary>
     Anonymous,
+
+    /// <summary>User name and, optionally, a password.</summary>
+    UserName,
+
+    /// <summary>A JSON Web Token (JWT) obtained elsewhere, sent as the password (or user name), renewed before it expires.</summary>
+    Jwt
+}
+
+public enum TokenLocation
+{
+    /// <summary>The token goes in the password field; <c>userName</c> is sent as is (some brokers ignore it).</summary>
+    Password,
+
+    /// <summary>The token goes in the user name field, and no password is sent.</summary>
     UserName
 }
 
@@ -186,7 +213,10 @@ public sealed class SecretReference
 {
     public SecretSource Source { get; set; }
 
-    /// <summary>Environment variable name. Used with <see cref="SecretSource.Environment"/>.</summary>
+    /// <summary>
+    /// Environment variable name with <see cref="SecretSource.Environment"/>; the key the application
+    /// understands with <see cref="SecretSource.Application"/>.
+    /// </summary>
     public string? Name { get; set; }
 
     /// <summary>Encrypted value in Base64. Used with <see cref="SecretSource.Dpapi"/>.</summary>
@@ -198,8 +228,17 @@ public sealed class SecretReference
 
 public enum SecretSource
 {
+    /// <summary>An environment variable, named in <c>name</c>.</summary>
     Environment,
-    Dpapi
+
+    /// <summary>A value encrypted with Windows DPAPI, in <c>value</c>.</summary>
+    Dpapi,
+
+    /// <summary>
+    /// The application gives it when the driver needs it, through the <c>secretProvider</c> passed to
+    /// <c>MqttDriverFactory.Create</c>; <c>name</c> tells the application which secret. Asked again at every connection.
+    /// </summary>
+    Application
 }
 
 public enum DpapiScope

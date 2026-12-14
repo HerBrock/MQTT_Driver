@@ -57,6 +57,9 @@ public static class SecretProtector
                         ex);
                 }
 
+            case SecretSource.Application:
+                throw new DriverConfigException(fieldName, [$"{fieldName} comes from the application (source Application); the driver asks for it through its secretProvider."]);
+
             default:
                 throw new DriverConfigException(fieldName, [$"Unknown secret source '{reference.Source}'."]);
         }

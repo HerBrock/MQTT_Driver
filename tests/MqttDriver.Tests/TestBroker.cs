@@ -20,6 +20,12 @@ internal sealed class TestBroker : IAsyncDisposable
 
     public int Port { get; }
 
+    /// <summary>User name and password of every CONNECT the broker received, in order.</summary>
+    public List<(string? UserName, string? Password)> Connects { get; } = [];
+
+    /// <summary>Optional rule for credentials: return false to refuse the connection (bad user name or password).</summary>
+    public Func<string?, string?, bool>? AcceptCredentials { get; set; }
+
     /// <summary>Client certificates the broker saw during TLS handshakes (subjects).</summary>
     public List<string> ClientCertificateSubjects { get; } = [];
 
@@ -133,6 +139,13 @@ internal sealed class TestBroker : IAsyncDisposable
         var options = builder.Build();
         var server = factory.CreateMqttServer(options);
 
+        server.ValidatingConnectionAsync += e =>
+        {
+            lock (Connects) Connects.Add((e.UserName, e.Password));
+            if (AcceptCredentials is { } accept && !accept(e.UserName, e.Password))
+                e.ReasonCode = MqttConnectReasonCode.BadUserNameOrPassword;
+            return Task.CompletedTask;
+        };
         server.InterceptingSubscriptionAsync += e =>
         {
             if (_forbidden.Contains(e.TopicFilter.Topic))

@@ -10,9 +10,10 @@ internal static class ClientCertificateLoader
     private const string Where = "tls.clientCertificate";
 
     /// <summary>Returns a certificate with its private key. Throws <see cref="DriverConfigException"/> with a clear reason otherwise.</summary>
-    public static X509Certificate2 Load(ClientCertificateOptions options)
+    /// <param name="password">The password of the file or key, already read from its secret source, or null.</param>
+    public static X509Certificate2 Load(ClientCertificateOptions options, string? password)
     {
-        var certificate = options.Source == ClientCertificateSource.Store ? FromStore(options) : FromFile(options);
+        var certificate = options.Source == ClientCertificateSource.Store ? FromStore(options) : FromFile(options, password);
         if (!certificate.HasPrivateKey)
         {
             certificate.Dispose();
@@ -22,9 +23,8 @@ internal static class ClientCertificateLoader
         return certificate;
     }
 
-    private static X509Certificate2 FromFile(ClientCertificateOptions options)
+    private static X509Certificate2 FromFile(ClientCertificateOptions options, string? password)
     {
-        var password = options.Password is null ? null : SecretProtector.Resolve(options.Password, $"{Where}.password");
         try
         {
             if (ConfigLoader.IsPkcs12(options.Path!))
