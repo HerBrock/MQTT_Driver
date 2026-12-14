@@ -129,6 +129,8 @@ public class TemplateDriverTests : IAsyncLifetime
         foreach (var station in new[] { "other", "st90", "st01", "st02", "st03" })
             await _broker.PublishAsync($"plant/{station}/temp", "1");
         await _broker.PublishAsync("plant/st01/unknown/deeper", "1"); // not a template topic
+        // Wait for the messages on slow machines, then a little more to see that no further station appears.
+        await WaitUntil(() => Task.FromResult(driver.Stations.Count >= 2));
         await Task.Delay(300);
 
         Assert.Equal(["st01", "st02"], driver.Stations.Order());
