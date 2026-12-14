@@ -45,6 +45,10 @@ public class ConfigLoaderTests
 
         var sas = ConfigLoader.LoadDriverConfig(ExamplesPath("config-azure-iot-hub.json"));
         Assert.Equal(AuthenticationType.AzureSas, sas.Authentication.Type);
+
+        var eventGrid = ConfigLoader.LoadDriverConfig(ExamplesPath("config-azure-event-grid.json"));
+        Assert.Equal(AuthenticationType.Enhanced, eventGrid.Authentication.Type);
+        Assert.Equal("OAUTH2-JWT", eventGrid.Authentication.Enhanced!.Method);
     }
 
     [Fact]

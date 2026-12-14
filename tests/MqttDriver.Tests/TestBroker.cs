@@ -26,6 +26,12 @@ internal sealed class TestBroker : IAsyncDisposable
     /// <summary>Optional rule for credentials: return false to refuse the connection (bad user name or password).</summary>
     public Func<string?, string?, bool>? AcceptCredentials { get; set; }
 
+    /// <summary>MQTT 5 enhanced authentication of every CONNECT: method and data (as UTF-8), in order.</summary>
+    public List<(string? Method, string? Data)> Authentications { get; } = [];
+
+    /// <summary>Optional extra step while validating a CONNECT, for example a challenge (enhanced authentication).</summary>
+    public Func<ValidatingConnectionEventArgs, Task>? OnValidating { get; set; }
+
     /// <summary>Client certificates the broker saw during TLS handshakes (subjects).</summary>
     public List<string> ClientCertificateSubjects { get; } = [];
 
@@ -139,12 +145,15 @@ internal sealed class TestBroker : IAsyncDisposable
         var options = builder.Build();
         var server = factory.CreateMqttServer(options);
 
-        server.ValidatingConnectionAsync += e =>
+        server.ValidatingConnectionAsync += async e =>
         {
             lock (Connects) Connects.Add((e.UserName, e.Password));
+            lock (Authentications)
+                Authentications.Add((e.AuthenticationMethod, e.AuthenticationData is null ? null : System.Text.Encoding.UTF8.GetString(e.AuthenticationData)));
             if (AcceptCredentials is { } accept && !accept(e.UserName, e.Password))
                 e.ReasonCode = MqttConnectReasonCode.BadUserNameOrPassword;
-            return Task.CompletedTask;
+            if (OnValidating is { } extra)
+                await extra(e);
         };
         server.InterceptingSubscriptionAsync += e =>
         {

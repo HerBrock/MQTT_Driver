@@ -47,6 +47,10 @@ internal static class ClientOptionsFactory
         if (credentials is not null && config.Authentication.Type != AuthenticationType.Anonymous)
             builder.WithCredentials(credentials);
 
+        // MQTT 5 enhanced authentication: the method is fixed; the data is set before each connection.
+        if (config.Authentication is { Type: AuthenticationType.Enhanced, Enhanced: { } enhanced })
+            builder.WithEnhancedAuthentication(enhanced.Method);
+
         if (tls.Enabled)
         {
             builder.WithTlsOptions(o =>

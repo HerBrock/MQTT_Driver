@@ -125,7 +125,7 @@ All of them throw `DriverConfigException`, whose `Errors` lists **every** proble
 | --- | --- |
 | `DriverConfigException` | A configuration or station is not valid, or a secret cannot be read. `Errors` lists every problem. |
 | `DriverNotConnectedException` | `ReadStationAsync` or `BrowseAsync` while disconnected. `State` says why. |
-| `MqttBrokerRefusedException` | `ConnectAsync` when the broker refuses the credentials or the client. `Reason` is the broker's code, for example `BadUserNameOrPassword` or `NotAuthorized`. |
+| `MqttBrokerRefusedException` | `ConnectAsync` when the broker refuses the credentials or the client. `Reason` is the broker's code, for example `BadUserNameOrPassword`, `NotAuthorized` or `BadAuthenticationMethod`, or `ChallengeNotSupported` (see [MQTT 5 enhanced authentication](#mqtt-5-enhanced-authentication)). |
 | `KeyNotFoundException` | `ReadStationAsync(stationId)` with an id that is not registered. |
 | `ArgumentException` | `BrowseAsync` with no usable root topic. |
 | `InvalidOperationException` | `BrowseAsync` when the broker refuses the subscription. |
@@ -173,13 +173,14 @@ The application chooses how the driver proves who it is with `type`. Every secre
 
 | Field | Default | Description |
 | --- | --- | --- |
-| `type` | `Anonymous` | `Anonymous` (no credentials), `UserName` (user name and password), `Jwt` (a token, see [Tokens (JWT)](#tokens-jwt)) or `AzureSas` (a token the driver signs, see [Azure SAS tokens](#azure-sas-tokens)). MQTT 5 enhanced authentication will follow in 0.4.2. |
-| `userName` | none | Required with `UserName` and `AzureSas`. With `Jwt`, optional: sent with the token when the broker wants a fixed user name (empty if not set). |
+| `type` | `Anonymous` | `Anonymous` (no credentials), `UserName` (user name and password), `Jwt` (a token, see [Tokens (JWT)](#tokens-jwt)) or `AzureSas` (a token the driver signs, see [Azure SAS tokens](#azure-sas-tokens)) or `Enhanced` (MQTT 5 enhanced authentication, see [MQTT 5 enhanced authentication](#mqtt-5-enhanced-authentication)). |
+| `userName` | none | Required with `UserName` and `AzureSas`. With `Jwt`, optional: sent with the token when the broker wants a fixed user name (empty if not set). With `Enhanced`, optional. |
 | `password` | none | `UserName` only, optional. |
 | `token` | none | `Jwt` only, required. Where the token comes from. |
 | `tokenIn` | `Password` | `Jwt` only. `Password` (most brokers) or `UserName` (the token is the user name and no password is sent). |
 | `sas` | none | `AzureSas` only, required: `resourceUri`, `key`, `keyName`, `validitySeconds` (see [Azure SAS tokens](#azure-sas-tokens)). |
-| `renewBeforeExpirySeconds` | `60` | `Jwt` and `AzureSas`. Reconnect with a new token this many seconds before the current one expires (for a short token, halfway through its life at the latest). `0` turns renewal off. |
+| `enhanced` | none | `Enhanced` only, required: `method`, `data`, `reauthenticate` (see [MQTT 5 enhanced authentication](#mqtt-5-enhanced-authentication)). |
+| `renewBeforeExpirySeconds` | `60` | `Jwt`, `AzureSas` and `Enhanced`. Renew the token this many seconds before the current one expires (for a short token, halfway through its life at the latest). `0` turns renewal off. |
 
 ### `timeouts`
 
@@ -465,7 +466,41 @@ Azure IoT Hub accepts a **Shared Access Signature** (SAS) token as the password.
 
 For IoT Hub, `clientId` must be the device id, `userName` is `{hub}.azure-devices.net/{deviceId}/?api-version=2021-04-12`, the port is 8883 with TLS, and the protocol MQTT 3.1.1 or 5.0.
 
-**Be aware:** IoT Hub is not a general publish/subscribe broker. A device can only subscribe to its own topics (cloud-to-device messages `devices/{deviceId}/messages/devicebound/#`, twin and method topics), so the driver cannot read other devices' data through it. To read plant data from Azure, a general MQTT broker such as **Azure Event Grid's MQTT broker** fits better; it uses client certificates or JWT tokens (MQTT 5 enhanced authentication, coming in 0.4.2).
+**Be aware:** IoT Hub is not a general publish/subscribe broker. A device can only subscribe to its own topics (cloud-to-device messages `devices/{deviceId}/messages/devicebound/#`, twin and method topics), so the driver cannot read other devices' data through it. To read plant data from Azure, a general MQTT broker such as **Azure Event Grid's MQTT broker** fits better; it uses client certificates or JWT tokens (see [MQTT 5 enhanced authentication](#mqtt-5-enhanced-authentication)).
+
+### MQTT 5 enhanced authentication
+
+MQTT 5 added a second way to authenticate: the CONNECT packet carries an **authentication method** (a name both sides agree on) and **authentication data** (bytes whose meaning depends on the method), instead of a user name and password. Azure Event Grid's MQTT broker uses it for Microsoft Entra ID tokens with the method `OAUTH2-JWT`.
+
+```json
+"broker": { "host": "contoso.westeurope-1.ts.eventgrid.azure.net", "port": 8883, "protocolVersion": "V500" },
+"clientId": "plant-driver",
+"tls": { "enabled": true },
+"authentication": {
+  "type": "Enhanced",
+  "enhanced": {
+    "method": "OAUTH2-JWT",
+    "data": { "source": "Application", "name": "event-grid-token" },
+    "reauthenticate": true
+  },
+  "renewBeforeExpirySeconds": 300
+}
+```
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `enhanced.method` | required | The method name the broker expects, case-sensitive. Azure Event Grid: `OAUTH2-JWT`. |
+| `enhanced.data` | none | Where the data comes from (any secret source; sent as UTF-8 text). Read again at every connection and renewal. If it is a JWT with `exp`, it is renewed before it expires, like a [JWT](#tokens-jwt). |
+| `enhanced.reauthenticate` | `true` | How a renewed token reaches the broker. `true`: over the open connection, with an MQTT 5 AUTH packet (reason *Re-authenticate*), so the connection is never interrupted; Azure Event Grid supports it. `false`: by reconnecting, as with `Jwt`. A broker that does not support re-authentication closes the connection; the driver then reconnects with the new token on its own, so `true` is safe, but `false` avoids that brief `Reconnecting` with such a broker. |
+
+Rules and limits:
+
+- Needs `broker.protocolVersion` `V500`; the configuration is refused with `V311`.
+- `userName` is optional; `password`, `token` and `sas` are not used.
+- Only **single-step** methods are supported: everything the broker needs goes in the CONNECT. If the broker answers with a challenge (multi-step methods such as SCRAM), `ConnectAsync` fails with `MqttBrokerRefusedException` and `Reason` `ChallengeNotSupported`, instead of waiting.
+- A broker that does not know the method refuses with `BadAuthenticationMethod`.
+- For Azure Event Grid, the token's audience must be `https://eventgrid.azure.net/` and the client's identity needs the *EventGrid TopicSpaces Subscriber* role on the namespace. The application gets the token from Entra ID (for example with `Azure.Identity`) and gives it through the `secretProvider`.
+- The authentication data is never logged, at any level; only the method and the token's expiry are.
 
 ### Client certificates
 
@@ -631,6 +666,9 @@ dotnet run --project samples/MqttDriver.Sample -- protect
 | `BadTypeMismatch` on numbers | The payload uses a comma as decimal separator, or the value has decimals and the type is `Int32`/`Int64`. |
 | `MqttBrokerRefusedException: BadUserNameOrPassword` | Wrong user name, password or token. With a JWT: wrong audience or issuer for this broker, or the token's signature is not trusted by the broker. |
 | `AzureSas` refused with `BadUserNameOrPassword` or `NotAuthorized` | `clientId` is not the device id, `userName` does not match the hub and device, `resourceUri` is for another device, or the key is not the device's (or policy's) current key. Check that the PC's clock is right: the token's expiry is computed from it. |
+| `BadAuthenticationMethod` | The broker does not support `enhanced.method`, or the name is spelled differently (it is case-sensitive). |
+| `ChallengeNotSupported` | The broker's method needs several steps (a challenge); the driver only supports single-step methods. |
+| Event Grid refuses an `OAUTH2-JWT` token | Wrong audience (must be `https://eventgrid.azure.net/`), the identity lacks the subscriber role on the namespace, or the namespace does not have Entra ID authentication enabled. |
 | "The token expired at ..." | The token source still has an old token. Renew it at the source, or check the clocks of the PC and the identity provider. |
 | Mutual TLS: the connection closes during the handshake | The broker does not trust the client certificate (wrong CA, not registered or not active in AWS IoT), or its policy does not allow this `clientId`. |
 | AWS IoT on port 443 fails right away | `tls.alpnProtocols` must be `["x-amzn-mqtt-ca"]` on port 443. |

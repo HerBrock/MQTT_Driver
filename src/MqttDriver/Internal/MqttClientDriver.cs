@@ -1,3 +1,4 @@
+using System.Text;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.Extensions.Logging;
 using MQTTnet;
@@ -565,14 +566,27 @@ internal sealed class MqttClientDriver : IMqttDriver
                 _logger.LogWarning("The client certificate expired on {NotAfter:yyyy-MM-dd}; the broker will refuse it", _clientCertificate.NotAfter);
         }
 
-        return ClientOptionsFactory.Build(_config, _clientId, _credentials, ca, _clientCertificate);
+        var options = ClientOptionsFactory.Build(_config, _clientId, _credentials, ca, _clientCertificate);
+        if (_config.Authentication.Type == AuthenticationType.Enhanced)
+            options.EnhancedAuthenticationHandler = new EnhancedAuthenticationHandler(_config.Authentication.Enhanced!.Method, _logger);
+        return options;
     }
 
     /// <summary>Reads the credentials again, connects, subscribes, and schedules the token renewal if needed.</summary>
     private async Task ConnectCoreAsync(CancellationToken ct)
     {
         var expiry = await ResolveCredentialsAsync(ct);
-        var result = await _client.ConnectAsync(_options!, ct);
+        MqttClientConnectResult result;
+        try
+        {
+            result = await _client.ConnectAsync(_options!, ct);
+        }
+        catch (Exception ex) when (ex.InnerException is MqttBrokerRefusedException refused)
+        {
+            // Raised by our enhanced authentication handler; MQTTnet wraps it.
+            await CloseClientQuietly();
+            throw refused;
+        }
         // MQTTnet returns, instead of throwing, when the broker answers the CONNECT with a refusal
         // (bad user name or password, not authorized, banned...): treat it as a failed connection.
         if (result.ResultCode != MqttClientConnectResultCode.Success)
@@ -621,8 +635,58 @@ internal sealed class MqttClientDriver : IMqttDriver
                 _logger.LogInformation("SAS token for {Resource} valid until {Expiry:yyyy-MM-dd HH:mm:ss} UTC", sas.ResourceUri, expires);
                 return expires;
 
+            case AuthenticationType.Enhanced:
+                _credentials.Set(auth.UserName, null);
+                var (data, dataExpiry) = await ResolveEnhancedDataAsync(ct);
+                _options!.AuthenticationData = data;
+                return dataExpiry;
+
             default:
                 return null;
+        }
+    }
+
+    /// <summary>Type Enhanced: reads the authentication data and, if it is a JWT, its expiry.</summary>
+    private async Task<(byte[]? Data, DateTime? Expiry)> ResolveEnhancedDataAsync(CancellationToken ct)
+    {
+        var enhanced = _config.Authentication.Enhanced!;
+        if (enhanced.Data is null)
+            return (null, null);
+
+        var text = await _secrets.ResolveAsync(enhanced.Data, "authentication.enhanced.data", ct);
+        var expiry = JwtToken.Expiry(text);
+        if (expiry is { } exp && exp <= DateTime.UtcNow)
+            throw new DriverConfigException("authentication.enhanced.data",
+                [$"The token expired at {exp:yyyy-MM-dd HH:mm:ss} UTC. Give the driver a new one."]);
+        if (expiry is not null)
+            _logger.LogInformation("Authentication data ({Method}) valid until {Expiry:yyyy-MM-dd HH:mm:ss} UTC", enhanced.Method, expiry);
+        return (Encoding.UTF8.GetBytes(text), expiry);
+    }
+
+    /// <summary>
+    /// Type Enhanced: sends the renewed authentication data over the open connection (MQTT 5 AUTH packet, reason
+    /// Re-authenticate). Returns false if it could not be sent, so the caller reconnects instead.
+    /// </summary>
+    private async Task<bool> ReauthenticateAsync()
+    {
+        try
+        {
+            var (data, expiry) = await ResolveEnhancedDataAsync(CancellationToken.None);
+            // Kept for the next connection too, in case the broker closes this one.
+            _options!.AuthenticationData = data;
+            await _client.SendEnhancedAuthenticationExchangeDataAsync(new MqttEnhancedAuthenticationExchangeData
+            {
+                ReasonCode = MqttAuthenticateReasonCode.ReAuthenticate,
+                AuthenticationData = data,
+            }, CancellationToken.None);
+            _logger.LogInformation("Renewed token sent to the broker (re-authentication)");
+            ScheduleRenewal(expiry);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("Could not re-authenticate: {Error}. Reconnecting with the new token instead", ex.Message);
+            return false;
         }
     }
 
@@ -692,6 +756,10 @@ internal sealed class MqttClientDriver : IMqttDriver
             if (ct.IsCancellationRequested || _state != DriverState.Connected || _stopping)
                 return;
 
+            if (_config.Authentication is { Type: AuthenticationType.Enhanced, Enhanced.Reauthenticate: true }
+                && await ReauthenticateAsync())
+                return;
+
             _logger.LogInformation("The token expires soon: reconnecting with a new one");
             _renewing = true;
             try
@@ -723,8 +791,8 @@ internal sealed class MqttClientDriver : IMqttDriver
 
     private void WarnAboutWeakSecurity()
     {
-        if (!_config.Tls.Enabled && _config.Authentication.Type == AuthenticationType.UserName)
-            _logger.LogWarning("TLS is off: the user name and password travel unencrypted. Enable tls outside a test bench.");
+        if (!_config.Tls.Enabled && _config.Authentication.Type != AuthenticationType.Anonymous)
+            _logger.LogWarning("TLS is off: the credentials travel unencrypted. Enable tls outside a test bench.");
         if (_config.Tls.Enabled && _config.Tls.AllowUntrustedCertificates)
             _logger.LogWarning("tls.allowUntrustedCertificates is on: any broker certificate is accepted. Test bench only.");
     }
