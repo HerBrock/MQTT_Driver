@@ -106,6 +106,7 @@ public interface IMqttDriver : IAsyncDisposable
     /// Where to start, for example <c>plant/</c> or <c>plant/est01</c>. Null uses explorer.defaultRootTopic.
     /// An empty root means the whole broker, allowed only with explorer.allowFullBrokerScan.
     /// </param>
+    /// <param name="ct">Cancels the browse: it unsubscribes and throws <see cref="OperationCanceledException"/>.</param>
     /// <exception cref="DriverNotConnectedException">The driver is not connected.</exception>
     /// <exception cref="ArgumentException">No root was given and none is configured, the root has wildcards, or a full scan is not allowed.</exception>
     /// <exception cref="InvalidOperationException">The broker refused the subscription (for example, an access rule forbids it).</exception>

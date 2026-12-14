@@ -5,10 +5,38 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <!-- Each pull request to develop raises the third digit; each release to main raises the second. -->
-    <Version>0.5.3</Version>
+    <Version>0.5.4</Version>
     <Description>C# client library that reads live data from MQTT brokers for other applications.</Description>
     <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>
   </PropertyGroup>
+
+  <!-- NuGet package. Published to nuget.org from 1.0; until then CI builds it on every run as an artifact. -->
+  <PropertyGroup>
+    <PackageId>HerBrock.MqttDriver</PackageId>
+    <Authors>HerBrock</Authors>
+    <Copyright>Copyright (c) HerBrock</Copyright>
+    <PackageTags>mqtt;mqtt5;sparkplug;sparkplug-b;iiot;industrial;scada;driver;mqttnet</PackageTags>
+    <PackageProjectUrl>https://github.com/HerBrock/MQTT_Driver</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/HerBrock/MQTT_Driver</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReadmeFile>PACKAGE.md</PackageReadmeFile>
+    <PackageReleaseNotes>https://github.com/HerBrock/MQTT_Driver/releases</PackageReleaseNotes>
+    <!-- IntelliSense: the XML comments of the public API go into the package. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- CS1591: not every public member has a comment yet. CS1573: some internal comments name only the key parameters. -->
+    <NoWarn>$(NoWarn);CS1591;CS1573</NoWarn>
+    <!-- Debugging into the driver: symbols package (.snupkg) and Source Link to the exact commit on GitHub. -->
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="PACKAGE.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.16" />
