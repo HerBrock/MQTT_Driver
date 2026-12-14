@@ -76,7 +76,7 @@ A scenario passes if no value is lost, every variable is Good at the end, and th
 ### What the test found and changed
 
 - Registering the stations one by one grew with the square of the plant: each new station rebuilt the routes of all the previous ones (1.4 s for 150 stations with one topic per variable). Added `AddStationsAsync`, which registers a whole plant with a single rebuild (about 50 ms), and made the Sparkplug part of the rebuild look at each station once instead of at every variable.
-- Stations found by template discovery are still added one at a time, as they appear. With 150 stations this costs about 10 ms per station, once, when each one is found.
+- Stations found by template discovery were not affected: each one only adds its own routes, without rebuilding the others.
 
 ### Limits outside the driver
 
