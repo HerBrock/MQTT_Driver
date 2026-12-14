@@ -1,0 +1,40 @@
+{
+  // Connection to the test server (MqttTestServer) running on the same PC.
+  // Every field is explained in docs/USAGE.md.
+  "schemaVersion": 1,
+  "broker": {
+    "host": "localhost",
+    "port": 1883,
+    "transport": "Tcp",
+    "protocolVersion": "V500"
+  },
+  "clientId": "mqtt-driver-sample",
+  "tls": {
+    "enabled": false
+  },
+  "authentication": {
+    "type": "Anonymous"
+  },
+  "timeouts": {
+    "connectTimeoutMs": 10000,
+    "keepAliveSeconds": 15
+  },
+  "reconnect": {
+    "enabled": true,
+    "initialDelayMs": 2000,
+    "maxDelayMs": 60000
+  },
+  "subscription": {
+    "qos": 1,
+    "staleAfterMs": 60000
+  },
+  "explorer": {
+    "defaultRootTopic": "planta/",
+    "allowFullBrokerScan": false,
+    "listenMs": 5000,
+    "maxTopics": 5000,
+    "maxMessages": 100000,
+    "maxDepth": 16,
+    "maxSamplePayloadBytes": 512
+  }
+}

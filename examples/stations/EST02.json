@@ -1,0 +1,13 @@
+{
+  // Station EST02 of the test server: one JSON payload with several variables, not retained.
+  // The value time comes from the "ts" field of the payload.
+  "schemaVersion": 1,
+  "stationId": "EST02",
+  "description": "Simulated pumping station, JSON with several values",
+  "staleAfterMs": 10000,
+  "variables": [
+    { "name": "Pressure", "topic": "planta/est02/datos", "dataType": "Double",  "jsonPath": "$.presion", "timestampPath": "$.ts" },
+    { "name": "Flow",     "topic": "planta/est02/datos", "dataType": "Double",  "jsonPath": "$.caudal",  "timestampPath": "$.ts" },
+    { "name": "Alarm",    "topic": "planta/est02/datos", "dataType": "Boolean", "jsonPath": "$.alarma",  "timestampPath": "$.ts" }
+  ]
+}

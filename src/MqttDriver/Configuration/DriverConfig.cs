@@ -1,0 +1,222 @@
+namespace MqttDriver.Configuration;
+
+/// <summary>
+/// Settings for one MQTT broker. One driver instance talks to one broker.
+/// The application writes them as JSON (a file or a string) and the driver reads them with <see cref="ConfigLoader"/>.
+/// </summary>
+public sealed class DriverConfig
+{
+    /// <summary>JSON format version. Lets the format change in the future without breaking older files.</summary>
+    public int SchemaVersion { get; set; } = 1;
+
+    /// <summary>Where the broker is and how to reach it.</summary>
+    public BrokerOptions Broker { get; set; } = new();
+
+    /// <summary>
+    /// Name the driver uses to identify itself to the broker. Brokers with access rules (ACL) often need a fixed one.
+    /// Two clients with the same id push each other out, so each driver instance needs its own.
+    /// If empty, the driver uses <c>mqtt-driver-&lt;machine&gt;-&lt;random&gt;</c>.
+    /// </summary>
+    public string? ClientId { get; set; }
+
+    public TlsOptions Tls { get; set; } = new();
+    public AuthenticationOptions Authentication { get; set; } = new();
+    public TimeoutOptions Timeouts { get; set; } = new();
+    public ReconnectOptions Reconnect { get; set; } = new();
+    public SubscriptionOptions Subscription { get; set; } = new();
+    public ExplorerOptions Explorer { get; set; } = new();
+}
+
+public sealed class BrokerOptions
+{
+    /// <summary>Host name or IP address of the broker, for example <c>localhost</c> or <c>192.168.1.50</c>.</summary>
+    public string Host { get; set; } = "";
+
+    /// <summary>
+    /// TCP port. If 0, the usual port for the transport is used:
+    /// 1883 (Tcp), 8883 (Tcp + TLS), 80 (WebSocket), 443 (WebSocket + TLS).
+    /// </summary>
+    public int Port { get; set; }
+
+    /// <summary>Plain TCP (the usual MQTT) or MQTT over WebSocket.</summary>
+    public MqttTransport Transport { get; set; } = MqttTransport.Tcp;
+
+    /// <summary>Path of the WebSocket endpoint, for example <c>/mqtt</c>. Only used with <see cref="MqttTransport.WebSocket"/>.</summary>
+    public string WebSocketPath { get; set; } = "/mqtt";
+
+    /// <summary>MQTT protocol version. 5.0 by default; 3.1.1 for older brokers.</summary>
+    public MqttProtocolVersion ProtocolVersion { get; set; } = MqttProtocolVersion.V500;
+
+    /// <summary>The port to use, after applying the defaults described in <see cref="Port"/>.</summary>
+    public int EffectivePort(bool tls) => Port != 0
+        ? Port
+        : (Transport, tls) switch
+        {
+            (MqttTransport.Tcp, false) => 1883,
+            (MqttTransport.Tcp, true) => 8883,
+            (MqttTransport.WebSocket, false) => 80,
+            _ => 443
+        };
+}
+
+public enum MqttTransport
+{
+    Tcp,
+    WebSocket
+}
+
+public enum MqttProtocolVersion
+{
+    V311,
+    V500
+}
+
+/// <summary>Encryption of the connection. Strongly recommended outside a test bench.</summary>
+public sealed class TlsOptions
+{
+    public bool Enabled { get; set; }
+
+    /// <summary>Oldest TLS version accepted. Tls12 or Tls13; older versions are not allowed.</summary>
+    public TlsVersion MinimumVersion { get; set; } = TlsVersion.Tls12;
+
+    /// <summary>
+    /// Optional CA certificate file (PEM or DER) to trust, for brokers whose certificate is signed by a private CA.
+    /// If empty, the operating system's trusted CAs are used.
+    /// </summary>
+    public string? CaCertificatePath { get; set; }
+
+    /// <summary>Check whether the broker certificate was revoked. Needs network access to the CA.</summary>
+    public bool CheckCertificateRevocation { get; set; }
+
+    /// <summary>
+    /// INSECURE. Accept any broker certificate, even an invalid or self-signed one.
+    /// Only for a test bench: anyone in the middle could read the traffic and the password.
+    /// </summary>
+    public bool AllowUntrustedCertificates { get; set; }
+}
+
+public enum TlsVersion
+{
+    Tls12,
+    Tls13
+}
+
+public sealed class AuthenticationOptions
+{
+    public AuthenticationType Type { get; set; } = AuthenticationType.Anonymous;
+
+    public string? UserName { get; set; }
+
+    /// <summary>Where to get the password. Never written as plain text in the JSON.</summary>
+    public SecretReference? Password { get; set; }
+}
+
+public enum AuthenticationType
+{
+    Anonymous,
+    UserName
+}
+
+/// <summary>
+/// Points to a secret (a password) without writing it in the JSON.
+/// <list type="bullet">
+/// <item><c>{ "source": "Environment", "name": "MQTT_PASSWORD" }</c>: read from an environment variable.</item>
+/// <item><c>{ "source": "Dpapi", "value": "AQAAANCM..." }</c>: encrypted with Windows DPAPI
+/// (see <see cref="SecretProtector"/>); it can only be decrypted on the same machine (and user, by default).</item>
+/// </list>
+/// </summary>
+public sealed class SecretReference
+{
+    public SecretSource Source { get; set; }
+
+    /// <summary>Environment variable name. Used with <see cref="SecretSource.Environment"/>.</summary>
+    public string? Name { get; set; }
+
+    /// <summary>Encrypted value in Base64. Used with <see cref="SecretSource.Dpapi"/>.</summary>
+    public string? Value { get; set; }
+
+    /// <summary>DPAPI scope: the current Windows user (default) or any user of this machine.</summary>
+    public DpapiScope Scope { get; set; } = DpapiScope.CurrentUser;
+}
+
+public enum SecretSource
+{
+    Environment,
+    Dpapi
+}
+
+public enum DpapiScope
+{
+    CurrentUser,
+    LocalMachine
+}
+
+public sealed class TimeoutOptions
+{
+    /// <summary>How long to wait for the broker to accept the connection.</summary>
+    public int ConnectTimeoutMs { get; set; } = 10_000;
+
+    /// <summary>
+    /// The client pings the broker this often when there is no traffic. The broker closes the
+    /// connection after 1.5 times this period without news from the client.
+    /// </summary>
+    public int KeepAliveSeconds { get; set; } = 15;
+}
+
+public sealed class ReconnectOptions
+{
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>Wait before the first retry. Doubles after each failure.</summary>
+    public int InitialDelayMs { get; set; } = 2_000;
+
+    /// <summary>Maximum wait between retries.</summary>
+    public int MaxDelayMs { get; set; } = 60_000;
+}
+
+/// <summary>How the driver listens. It never publishes: it only subscribes.</summary>
+public sealed class SubscriptionOptions
+{
+    /// <summary>QoS of the subscriptions: 0 (may lose a message) or 1 (may repeat one). 2 is not needed to read.</summary>
+    public int Qos { get; set; } = 1;
+
+    /// <summary>
+    /// A value with no update for this long goes from Good to Uncertain.
+    /// A station or a variable can set its own value.
+    /// </summary>
+    public int StaleAfterMs { get; set; } = 60_000;
+}
+
+/// <summary>
+/// Limits for <c>BrowseAsync</c>. On a large broker an unlimited exploration can run forever and load the broker,
+/// so every browse stops at the first limit reached.
+/// </summary>
+public sealed class ExplorerOptions
+{
+    /// <summary>
+    /// Topic prefix where exploration starts by default, for example <c>plant/</c>.
+    /// If empty, a browse must give its own prefix, unless <see cref="AllowFullBrokerScan"/> is true.
+    /// </summary>
+    public string? DefaultRootTopic { get; set; }
+
+    /// <summary>
+    /// Allow exploring the whole broker (subscribing to <c>#</c>). Off by default: many brokers forbid it,
+    /// and on a large one it means receiving every message.
+    /// </summary>
+    public bool AllowFullBrokerScan { get; set; }
+
+    /// <summary>How long a browse listens before returning.</summary>
+    public int ListenMs { get; set; } = 5_000;
+
+    /// <summary>Stop after discovering this many different topics.</summary>
+    public int MaxTopics { get; set; } = 5_000;
+
+    /// <summary>Stop after receiving this many messages in total (protects against very busy brokers).</summary>
+    public int MaxMessages { get; set; } = 100_000;
+
+    /// <summary>Topics with more levels than this are cut at this depth in the tree.</summary>
+    public int MaxDepth { get; set; } = 16;
+
+    /// <summary>Bytes of each sample payload kept to show to people. Longer payloads are cut.</summary>
+    public int MaxSamplePayloadBytes { get; set; } = 512;
+}

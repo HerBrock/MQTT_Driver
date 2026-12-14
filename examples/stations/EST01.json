@@ -1,0 +1,12 @@
+{
+  // Station EST01 of the test server: plain-text payloads, one topic per variable.
+  "schemaVersion": 1,
+  "stationId": "EST01",
+  "description": "Simulated station, plain text",
+  "variables": [
+    { "name": "Temperature", "topic": "planta/est01/temperatura", "dataType": "Double" },
+    { "name": "Counter",     "topic": "planta/est01/contador",    "dataType": "Int64" },
+    { "name": "Running",     "topic": "planta/est01/marcha",      "dataType": "Boolean" },
+    { "name": "Mode",        "topic": "planta/est01/modo",        "dataType": "String" }
+  ]
+}

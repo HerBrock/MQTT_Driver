@@ -1,0 +1,21 @@
+{
+  // A production-like connection: TLS 1.2+, user name and a password read from an environment variable.
+  // Nothing secret is written in this file.
+  "schemaVersion": 1,
+  "broker": {
+    "host": "broker.example.com",
+    "port": 8883
+  },
+  "clientId": "mqtt-driver-plant-01",
+  "tls": {
+    "enabled": true,
+    "minimumVersion": "Tls12",
+    "caCertificatePath": null,
+    "allowUntrustedCertificates": false
+  },
+  "authentication": {
+    "type": "UserName",
+    "userName": "driver",
+    "password": { "source": "Environment", "name": "MQTT_DRIVER_PASSWORD" }
+  }
+}
