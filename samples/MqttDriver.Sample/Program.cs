@@ -86,13 +86,10 @@ static async Task ReadAsync(IMqttDriver driver, string[] args)
 
     // Register stations and templates before connecting, so the retained values arrive right after connecting.
     // A file with "templateId" is a template; any other is a station.
-    foreach (var file in files)
-    {
-        if (IsTemplate(file))
-            await driver.AddTemplateAsync(ConfigLoader.LoadTemplate(file));
-        else
-            await driver.AddStationAsync(ConfigLoader.LoadStation(file));
-    }
+    // All the stations go in one call: much faster than one call per station when there are many.
+    foreach (var file in files.Where(IsTemplate))
+        await driver.AddTemplateAsync(ConfigLoader.LoadTemplate(file));
+    await driver.AddStationsAsync(files.Where(f => !IsTemplate(f)).Select(ConfigLoader.LoadStation));
 
     // Stations found by discovery, and values as they arrive (the push side of MQTT).
     driver.StationDiscovered += (_, e) =>

@@ -34,11 +34,18 @@ Both can be used at the same time. One driver instance talks to one broker; to r
 
 ## 2. Adding the driver to an application
 
-Until the NuGet package exists (version 1.0), add a project reference to `src/MqttDriver/MqttDriver.csproj`:
+From version 1.0 the driver is on nuget.org as **`MqttDriver`**:
 
 ```bash
-dotnet add <YourApp>.csproj reference <path>/MQTT_Driver/src/MqttDriver/MqttDriver.csproj
+dotnet add <YourApp>.csproj package MqttDriver
 ```
+
+The package id and the namespace are both `MqttDriver`. The package brings the XML comments (IntelliSense) and a symbols package with Source Link, so a debugger can step into the driver's code at the exact version used.
+
+Before 1.0, or to use a version that is not published, either:
+
+- add a project reference: `dotnet add <YourApp>.csproj reference <path>/MQTT_Driver/src/MqttDriver/MqttDriver.csproj`, or
+- download the `nuget-package` artifact of a GitHub Actions run (every run on `develop` and `main` builds one), put the `.nupkg` in a local folder and add it as a source: `dotnet nuget add source <folder> --name local`, then `dotnet add package MqttDriver --version <version>`.
 
 The driver targets .NET 10 and runs on Windows and Linux.
 
@@ -60,6 +67,13 @@ await driver.ConnectAsync();
 var result = await driver.ReadStationAsync(station);
 foreach (var v in result.Values)
     Console.WriteLine($"{v.Name} = {v.Value} ({v.Quality}, {v.Status})");
+```
+
+For a whole plant, register every station in one call, which is much faster than one call per station:
+
+```csharp
+var stations = Directory.GetFiles("stations", "*.json").Select(ConfigLoader.LoadStation);
+await driver.AddStationsAsync(stations);
 ```
 
 ## 4. API reference
@@ -91,6 +105,7 @@ All of them throw `DriverConfigException`, whose `Errors` lists **every** proble
 | `ConnectAsync()` | Connects and subscribes to the topics of every registered station. Throws if the first connection fails. |
 | `DisconnectAsync()` | Closes the connection. The cached values are kept. |
 | `AddStationAsync(station)` | Registers a station and subscribes to its topics. The same id again replaces the old definition. |
+| `AddStationsAsync(stations)` | Registers many stations at once (all checked first: if one is not valid, none is registered). Use it for a whole plant: 150 stations of 200 variables take about 50 ms, against about 1.5 s one by one. |
 | `RemoveStationAsync(stationId)` | Forgets a station and unsubscribes from the topics no other station uses. |
 | `Stations` | Ids of the registered stations, including those created by templates. |
 | `GetStation(stationId)` | Definition of a registered station (for example one a template created), or null. |
@@ -146,7 +161,8 @@ One file per broker. Comments (`//`) and trailing commas are allowed. An unknown
   "reconnect": { "enabled": true, "initialDelayMs": 2000, "maxDelayMs": 60000 },
   "subscription": { "qos": 1, "staleAfterMs": 60000 },
   "explorer": { "defaultRootTopic": "plant/", "allowFullBrokerScan": false, "listenMs": 5000, "maxTopics": 5000, "maxMessages": 100000, "maxDepth": 16, "maxSamplePayloadBytes": 512,
-                "suggestTemplates": true, "minTemplateStations": 2, "maxSuggestedTemplates": 20 }
+                "suggestTemplates": true, "minTemplateStations": 2, "maxSuggestedTemplates": 20 },
+  "sparkplug": { "allowRebirthRequests": false, "rebirthMinIntervalMs": 60000 }
 }
 ```
 
@@ -459,6 +475,18 @@ A topic that is **not retained** has no value until a device publishes again. Fo
 
 `ReadStationAsync` costs nothing on the network: call it as often as needed. To react to each change instead, use `ValueChanged`.
 
+### Performance
+
+Measured with the load test ([LOAD_TEST.md](LOAD_TEST.md)) at the expected size of the plant, 150 stations × 200 variables (30,000 variables), on a 4-core machine:
+
+- Register the whole plant with `AddStationsAsync`: about 50 ms. Connect and subscribe to 30,000 topics: about 0.2 s.
+- 3,000 messages per second (up to 60,000 values per second): no value lost, latency from the broker to `ValueChanged` of about 1 ms (99% under 3 ms).
+- Bursts: about 26,000–32,000 messages per second, or about 500,000 values per second when each message carries 20 values.
+- Reading all 150 stations from memory: about 1.5 ms in total.
+- Memory for the driver and its cache: about 20–25 MB.
+
+A slow `ValueChanged` handler slows the whole driver down, because it runs on the receive thread: hand the value to a queue and process it elsewhere.
+
 ## 10. Exploring the broker
 
 `BrowseAsync(rootTopic)` subscribes for a while to everything under the root, builds the tree of topics found and unsubscribes. It does not change the registered stations or their values. Only one browse runs at a time.
@@ -499,8 +527,6 @@ Root rules: `"plant/"` and `"plant"` are the same; no wildcards; `null` uses `ex
 
 ### Proposed templates
 
-Sparkplug B devices are proposed too: the devices of one edge node (`{station}` in `deviceId`), devices with the same id under several edge nodes (`{station}` in `edgeNodeId`), and the edge nodes of a group. Metrics that at least half of the stations have become the variables.
-
 After a browse, `SuggestedTemplates` lists templates the explorer proposes (see [section 7](#7-station-templates)). For every level of the tree, it groups the topics by what comes before that level; the values at that level are candidate stations, and what comes after is a candidate variable. A group of at least `minTemplateStations` stations that share variables becomes a proposal:
 
 ```
@@ -523,7 +549,9 @@ How the variables are built:
 
 - One variable per topic for plain payloads, named after the rest of the topic (`temp`, `motor.rpm`). Type: `Int64` for whole numbers, `Double` for decimals, `Boolean` for `true`/`false`, `String` for text.
 - One variable per value for JSON payloads, named `<topic>.<path>` (`data.pressure`), with its type guessed from the last message. A field named `ts`, `timestamp`, `time`, `datetime` or `date` holding a date or a number is used as `timestampPath` instead of becoming a variable.
-- Binary payloads (for example Sparkplug B) are not proposed yet.
+- Other binary payloads are not proposed.
+
+Sparkplug B devices are proposed too, from the decoded metrics: the devices of one edge node (`{station}` in `deviceId`), devices with the same id under several edge nodes (`{station}` in `edgeNodeId`), and the edge nodes of a group. Metrics that at least half of the stations have become the variables, with the data type that matches each metric's Sparkplug type.
 
 **A proposal is a starting point, not a decision.** It is guessed from one browse: check the names, the types (a decimal value that happened to be `20` in the browse is proposed as `Int64`) and the variables of stations that did not publish during the browse. To keep it, write it as JSON with `ConfigLoader.ToJson(template)`, edit it, and load it later with `ConfigLoader.LoadTemplate`. The sample program prints every proposal as JSON.
 
@@ -771,7 +799,7 @@ Pass an `ILoggerFactory` to `MqttDriverFactory.Create`; the application decides 
 | Level | What |
 | --- | --- |
 | Information | Connecting, connected, disconnected, stations registered, browse start and end. |
-| Warning | Connection lost, failed reconnection, refused subscription, insecure settings. |
+| Warning | Connection lost, failed reconnection, refused subscription, insecure settings (TLS off, untrusted certificates allowed), expired client certificate, failed token renewal, discovery reaching `maxStations`. Sparkplug B: node or device offline, metrics waiting for a BIRTH, sequence gaps, invalid payloads, refused Rebirth requests. |
 | Debug | Every message with its payload, and every conversion problem. **Payloads may contain sensitive data: do not enable Debug in production unless needed.** |
 
 ## 15. The sample program
@@ -802,6 +830,7 @@ dotnet run --project samples/MqttDriver.Sample -- protect
 | Sparkplug variables stay `BadNoData` | `groupId`, `edgeNodeId`, `deviceId` or `metric` do not match what the node publishes (all case-sensitive), or the metric belongs to the node and not the device (or the other way round). Browse `spBv1.0/#` to see the topics. |
 | Sparkplug variables show `BadWaitingForBirth` | The driver connected after the node's BIRTH and the node sends values by alias. They are read after the next BIRTH, when the node or device restarts. |
 | "sequence jumped" warnings | Sparkplug messages were lost between the node and the driver: an overloaded broker or network, or QoS 0 messages dropped. |
+| Some values are missing after a burst of messages | The broker dropped messages from the driver's queue (Mosquitto: `max_queued_messages`, 1000 by default; many brokers have a similar limit per client). Raise the limit on the broker, and keep `ValueChanged` handlers short. |
 | The driver keeps disconnecting and reconnecting | Another client uses the same `clientId`. |
 | `BadTypeMismatch` on numbers | The payload uses a comma as decimal separator, or the value has decimals and the type is `Int32`/`Int64`. |
 | `MqttBrokerRefusedException: BadUserNameOrPassword` | Wrong user name, password or token. With a JWT: wrong audience or issuer for this broker, or the token's signature is not trusted by the broker. |

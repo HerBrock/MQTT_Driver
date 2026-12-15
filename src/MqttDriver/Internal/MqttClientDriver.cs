@@ -145,6 +145,22 @@ internal sealed class MqttClientDriver : IMqttDriver
         await ApplySubscriptionChangesAsync(added, removed, ct);
     }
 
+    public async Task AddStationsAsync(IEnumerable<StationDefinition> stations, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(stations);
+        var list = stations.ToList();
+        foreach (var station in list)
+        {
+            ArgumentNullException.ThrowIfNull(station, nameof(stations));
+            ConfigLoader.Validate(station);
+        }
+
+        var (added, removed) = _registry.AddRange(list);
+        _logger.LogInformation("{Stations} stations registered: {Variables} variables, {New} new subscriptions",
+            list.Count, list.Sum(s => s.Variables.Count), added.Count);
+        await ApplySubscriptionChangesAsync(added, removed, ct);
+    }
+
     public async Task AddTemplateAsync(TemplateDefinition template, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(template);
@@ -484,6 +500,10 @@ internal sealed class MqttClientDriver : IMqttDriver
         // A failed attempt (initial or during reconnection) is handled by whoever made it,
         // and a loss in the middle of ConnectAsync makes ConnectAsync itself fail.
         if (!e.ClientWasConnected || _stopping || _renewing || _state == DriverState.Connecting)
+            return Task.CompletedTask;
+        // The close of an earlier connection can be reported late, after a token renewal has already
+        // connected again: the connection is fine, so there is nothing to recover.
+        if (_client.IsConnected)
             return Task.CompletedTask;
         StopRenewal();
 

@@ -38,6 +38,15 @@ public interface IMqttDriver : IAsyncDisposable
     Task AddStationAsync(StationDefinition station, CancellationToken ct = default);
 
     /// <summary>
+    /// Registers several stations at once, with the same rules as <see cref="AddStationAsync"/>.
+    /// Much faster than one call per station when there are many (hundreds of stations, tens of thousands of variables),
+    /// and, when connected, it subscribes to all their topics together.
+    /// Every station is checked first: if one is not valid, none is registered.
+    /// </summary>
+    /// <exception cref="DriverConfigException">A station is not valid. The message names it.</exception>
+    Task AddStationsAsync(IEnumerable<StationDefinition> stations, CancellationToken ct = default);
+
+    /// <summary>
     /// Forgets a station and unsubscribes from the topics no other station uses. Unknown ids are ignored.
     /// A station found by discovery is not discovered again until its template is registered again.
     /// </summary>
@@ -97,6 +106,7 @@ public interface IMqttDriver : IAsyncDisposable
     /// Where to start, for example <c>plant/</c> or <c>plant/est01</c>. Null uses explorer.defaultRootTopic.
     /// An empty root means the whole broker, allowed only with explorer.allowFullBrokerScan.
     /// </param>
+    /// <param name="ct">Cancels the browse: it unsubscribes and throws <see cref="OperationCanceledException"/>.</param>
     /// <exception cref="DriverNotConnectedException">The driver is not connected.</exception>
     /// <exception cref="ArgumentException">No root was given and none is configured, the root has wildcards, or a full scan is not allowed.</exception>
     /// <exception cref="InvalidOperationException">The broker refused the subscription (for example, an access rule forbids it).</exception>
